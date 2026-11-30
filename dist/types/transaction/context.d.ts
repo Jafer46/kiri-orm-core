@@ -17,6 +17,13 @@ export declare function ambientTransaction(db: import('knex').Knex): import('kne
  * @param {import('knex').Knex.Transaction} [trx]
  */
 export declare function resolveDb(db: import('knex').Knex, trx?: import('knex').Knex.Transaction): import("knex").Knex<any, any[]>;
+/**
+ * The innermost unfinished transaction open in this async flow, on any connection, or null. For
+ * APIs that take no connection at all, like the public `afterCommit(fn)`.
+ *
+ * @returns {import('knex').Knex.Transaction | null}
+ */
+export declare function currentTransaction(): import('knex').Knex.Transaction | null;
 /** Whether a transaction for `client` is open (and unfinished) in this async flow. */
 export declare function holdsTransactionFor(client: any): boolean;
 /**

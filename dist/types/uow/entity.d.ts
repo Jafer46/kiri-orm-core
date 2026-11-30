@@ -16,6 +16,20 @@ export declare function toSnapshot(value: any, field: any): unknown;
 export declare function originalValues(entity: any): {};
 /** One as-loaded value (e.g. the primary key a save/delete targets). */
 export declare function originalValue(entity: any, fieldName: any): any;
+/** Whether `fieldName` still holds its as-loaded (last saved) value. */
+export declare function isFieldClean(entity: any, fieldName: any): boolean;
+/**
+ * Undoes, in memory, a save() whose transaction rolled back (since 0.2.0): each saved field goes
+ * back to `before` - its value in the database again - both as the document's value and as its
+ * snapshot. A field the caller changed again after that save keeps the newer value, and stays
+ * dirty against `before`, so the next save() writes it.
+ *
+ * @param {Record<string, unknown>} entity
+ * @param {Record<string, unknown>} before - field name -> value before the save
+ */
+export declare function revertSave(entity: Record<string, unknown>, before: Record<string, unknown>): void;
+/** Marks a document whose INSERT was rolled back: it has no row, and save() says why. */
+export declare function markCreateRolledBack(entity: any): void;
 /** Records `value` as the stored value of `fieldName`: the field is clean again. */
 export declare function markClean(entity: any, fieldName: any, value: any): void;
 /**

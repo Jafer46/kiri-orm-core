@@ -1,3 +1,4 @@
+export declare const POSTGRES_STATEMENTS_PER_CONNECTION = 256;
 /**
  * The SQL and bound values for a find(), or null when the direct path doesn't handle it (the caller
  * then builds the query with Knex). Throws the errors the Knex path would for a bad filter, order or
