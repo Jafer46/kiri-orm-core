@@ -1,10 +1,15 @@
 import { generateMigration } from "./generate.js";
+import { constraintList } from "../meta/upsert.js";
 import {
   planMigrationForeignKeys,
   renderForeignKey,
 } from "./foreign-keys-plan.js";
 
 const json = (value) => JSON.stringify(value);
+const addConstraintLine = (c) =>
+  c.kind === "unique" ? `table.unique(${json(c.columns)}, { indexName: ${json(c.name)} });` : `table.index(${json(c.columns)}, ${json(c.name)});`;
+const dropConstraintLine = (c) =>
+  c.kind === "unique" ? `table.dropUnique(${json(c.columns)}, ${json(c.name)});` : `table.dropIndex(${json(c.columns)}, ${json(c.name)});`;
 const indent = (text, spaces) =>
   text
     .split("\n")
@@ -54,7 +59,7 @@ export function renderMigrationSource(plan, modelRegistry, options = {}) {
   });
 
   const keys = planMigrationForeignKeys(plan, modelRegistry);
-  const createTable = (tableName, entries, foreignKeys = []) => {
+  const createTable = (tableName, entries, foreignKeys = [], constraints = []) => {
     const columns = entries.map(
       ([column, field]) =>
         `  buildColumn(table, ${json(column)}, ${json(field)}, columnBuilderRegistry);`,
@@ -63,8 +68,24 @@ export function renderMigrationSource(plan, modelRegistry, options = {}) {
       `await db.schema.createTable(${json(tableName)}, (table) => {`,
       ...columns,
       ...foreignKeys.map((fk) => `  ${renderForeignKey(fk)}`),
+      ...constraints.map((c) => `  ${addConstraintLine(c)}`),
       `});`,
     ];
+  };
+  // Since 0.2.0: option changes go through the alterColumn helper; constraints that went away are
+  // dropped before it, new ones added after (see generate.js applyOptionChanges).
+  const optionLines = (tableName, changes, direction) => {
+    const lines = [];
+    const options = changes.optionChanges ?? [];
+    const [first, last] = direction === "up" ? [changes.dropConstraints ?? [], changes.addConstraints ?? []] : [changes.addConstraints ?? [], changes.dropConstraints ?? []];
+    if (first.length > 0) lines.push(...alterWith(tableName, first.map(dropConstraintLine)));
+    for (const change of direction === "up" ? options : [...options].reverse()) {
+      const [from, to] = direction === "up" ? [change.from, change.to] : [change.to, change.from];
+      lines.push(`// ${change.fieldName}: ${change.changes.join(", ")}`);
+      lines.push(`await alterColumn(db, ${json(tableName)}, ${json(change.column)}, ${json(from)}, ${json(to)}, columnBuilderRegistry);`);
+    }
+    if (last.length > 0) lines.push(...alterWith(tableName, last.map(addConstraintLine)));
+    return lines;
   };
   const alterWith = (tableName, lines) => [
     `await db.schema.alterTable(${json(tableName)}, (table) => {`,
@@ -90,6 +111,7 @@ export function renderMigrationSource(plan, modelRegistry, options = {}) {
         model.tableName,
         modelEntries(model),
         keys.creation.inline.get(model.name),
+        constraintList(model.constraints),
       ),
     );
   }
@@ -112,11 +134,8 @@ export function renderMigrationSource(plan, modelRegistry, options = {}) {
       body.push(renderForeignKey(fk));
     for (const drop of changes.dropFields)
       body.push(`table.dropColumn(${json(drop.columnName)});`);
-    up.push(
-      `await db.schema.alterTable(${json(model.tableName)}, (table) => {`,
-      ...body.map((l) => `  ${l}`),
-      `});`,
-    );
+    if (body.length > 0) up.push(...alterWith(model.tableName, body));
+    up.push(...optionLines(model.tableName, changes, "up"));
   }
   for (const drop of plan.dropModels)
     up.push(`await db.schema.dropTable(${json(drop.tableName)});`);
@@ -130,6 +149,8 @@ export function renderMigrationSource(plan, modelRegistry, options = {}) {
           drop.columns[f],
           field,
         ]),
+        [],
+        drop.constraints ?? [],
       ),
     );
   }
@@ -137,6 +158,7 @@ export function renderMigrationSource(plan, modelRegistry, options = {}) {
     plan.fieldChanges,
   ).reverse()) {
     const model = modelRegistry.getModel(modelName);
+    down.push(...optionLines(model.tableName, changes, "down"));
     const body = [];
     for (const drop of changes.dropFields) {
       body.push(
@@ -152,11 +174,7 @@ export function renderMigrationSource(plan, modelRegistry, options = {}) {
         `table.renameColumn(${json(rename.toColumn)}, ${json(rename.fromColumn)});`,
       );
     }
-    down.push(
-      `await db.schema.alterTable(${json(model.tableName)}, (table) => {`,
-      ...body.map((l) => `  ${l}`),
-      `});`,
-    );
+    if (body.length > 0) down.push(...alterWith(model.tableName, body));
   }
   for (const { model, fk } of [...keys.creation.deferred].reverse())
     down.push(
@@ -173,7 +191,7 @@ export function renderMigrationSource(plan, modelRegistry, options = {}) {
 
   const fn = (name, lines) =>
     [
-      `export async function ${name}(db, { buildColumn, columnBuilderRegistry }) {`,
+      `export async function ${name}(db, { buildColumn, alterColumn, columnBuilderRegistry }) {`,
       indent(lines.join("\n"), 2),
       `}`,
     ].join("\n");

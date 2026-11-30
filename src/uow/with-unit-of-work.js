@@ -1,4 +1,5 @@
 import { UnitOfWork } from "./unit-of-work.js";
+import { resolveDb } from "../transaction/context.js";
 
 /**
  * Runs `fn` with a `UnitOfWork` bound to a fresh Knex transaction -
@@ -19,7 +20,7 @@ import { UnitOfWork } from "./unit-of-work.js";
  * @returns {Promise<T>}
  */
 export async function withUnitOfWork(db, modelRegistry, fn, options = {}) {
-  return db.transaction(async (trx) => {
+  return resolveDb(db).transaction(async (trx) => {
     const uow = new UnitOfWork(db, modelRegistry, { ...options, trx });
     return fn(uow);
   });

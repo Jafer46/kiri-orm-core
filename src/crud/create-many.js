@@ -7,6 +7,11 @@ import { attachPairs } from "../relations/attach-detach.js";
 import { RelationError } from "../relations/errors.js";
 import { resolveLocalKey } from "../relations/keys.js";
 import { primaryKeyOf } from "../models/primary-key.js";
+import { resolveDb, inTransactionIf } from "../transaction/context.js";
+import { hookContext, runAfterHooks } from "../uow/lifecycle.js";
+import { ENTITY_META, originalValues, markCreateRolledBack } from "../uow/entity.js";
+import { onRollback } from "../transaction/after-commit.js";
+import { translatingErrors } from "./database-errors.js";
 
 /**
  * Batched record creation - the engine behind `createMany()` (and,
@@ -150,9 +155,10 @@ async function prepareLevel(ctx, model, dataList, labels) {
       );
     }
 
-    if (runtime.hooks) {
-      await runtime.hooks.run(model.name, "beforeCreate", data);
-      await runtime.hooks.run(model.name, "beforeSave", data, undefined);
+    if (runtime.hooks?.has(model.name, ["beforeCreate", "beforeSave"])) {
+      const hookCtx = hookContext(ctx.db, "create", { isNew: true, changes: data, model: model.name });
+      await runtime.hooks.run(model.name, "beforeCreate", data, hookCtx);
+      await runtime.hooks.run(model.name, "beforeSave", data, hookCtx);
     }
 
     const { fieldData, relationKeys } = splitRelationKeys(model, data);
@@ -366,35 +372,52 @@ export async function createRecords(runtime, model, dataList, options = {}) {
   if (dataList.length === 0) return [];
 
   const labels = options.labels ?? dataList.map((_, i) => `[${i}]`);
-  const baseDb = options.trx ?? runtime.db;
-  const ctx = { runtime, db: baseDb, chunkSize: options.chunkSize, created: [], targets: new Map() };
+  const baseDb = resolveDb(runtime.db, options.trx);
 
-  // Phase 1 - nothing is written.
-  const rows = await prepareLevel(ctx, model, dataList, labels);
-
-  // Phase 2 - a lone INSERT is atomic by itself; anything more needs a transaction.
-  const hasRelationWork = rows.some((row) => row.commands && Object.values(row.commands).some((ops) => ops.length > 0));
-  const insertStatements = Math.ceil(rows.length / rowsPerStatement(baseDb, Object.keys(model.fields).length, options.chunkSize));
-
-  let rootEntries;
-  if (!baseDb.isTransaction && (hasRelationWork || insertStatements > 1)) {
-    await baseDb.transaction(async (trx) => {
-      rootEntries = await executeLevel({ ...ctx, db: trx }, model, rows);
-    });
-  } else {
-    rootEntries = await executeLevel(ctx, model, rows);
+  // One atomic unit whenever more than a lone INSERT is involved: hooks (since 0.2.0 they run
+  // inside it, so a hook's own writes and a hook that throws commit or roll back with the rows),
+  // nested relation writes, or more rows than one INSERT holds. Inside an open transaction
+  // (explicit or ambient) all of it simply joins that one.
+  const relationNames = Object.keys(model.relations ?? {});
+  const isPayload = (value) => value !== undefined && !(Array.isArray(value) && value.length === 0);
+  const hasRelationPayload =
+    relationNames.length > 0 && dataList.some((data) => data && typeof data === "object" && relationNames.some((r) => isPayload(data[r])));
+  if (hasRelationPayload && !runtime.modelRegistry) {
+    // Say so before touching the database (resolveTarget() would, but only inside the transaction).
+    throw new RelationError(
+      `Writing relations of model "${model.name}" requires a modelRegistry (construct the Repository with one, or use RepositoryFactory / createClient).`
+    );
   }
+  const statements = Math.ceil(dataList.length / rowsPerStatement(baseDb, Object.keys(model.fields).length, options.chunkSize));
+  const needsTransaction = (runtime.hooks?.has(model.name) ?? false) || hasRelationPayload || statements > 1;
 
-  // Phase 3 - committed; now build entities and fire after-hooks.
-  for (const entry of ctx.created) {
-    entry.result = runtime.wrap ? runtime.wrap(entry.model.name, entry.record) : entry.record;
-  }
-  if (runtime.hooks) {
+  return translatingErrors(model, () => inTransactionIf(needsTransaction, baseDb, async (db) => {
+    const ctx = { runtime, db, chunkSize: options.chunkSize, created: [], targets: new Map() };
+
+    // Phase 1 - before-hooks, validation, relation payloads; nothing is written.
+    const rows = await prepareLevel(ctx, model, dataList, labels);
+    // Phase 2 - the INSERTs (and nested relation writes).
+    const rootEntries = await executeLevel(ctx, model, rows);
+
+    // Phase 3 - documents, then after-hooks, still inside the unit; afterCommit waits for the commit.
     for (const entry of ctx.created) {
-      await runtime.hooks.run(entry.model.name, "afterCreate", entry.result);
-      await runtime.hooks.run(entry.model.name, "afterSave", entry.result, undefined);
+      entry.result = runtime.wrap ? runtime.wrap(entry.model.name, entry.record) : entry.record;
     }
-  }
-
-  return rootEntries.map((entry) => entry.result);
+    // If the transaction these INSERTs ran in rolls back, the documents have no rows (since 0.2.0).
+    if (db.isTransaction) {
+      const documents = ctx.created.map((entry) => entry.result);
+      onRollback(db, () => documents.forEach(markCreateRolledBack));
+    }
+    if (runtime.hooks) {
+      for (const entry of ctx.created) {
+        if (!runtime.hooks.has(entry.model.name)) continue; // no hooks: nothing to run, no context to build
+        // What was written, as its own object: the document (the same object as entry.record once
+        // wrapped) may change before afterCommit runs.
+        const changes = entry.result[ENTITY_META] ? originalValues(entry.result) : entry.record;
+        const hookCtx = hookContext(db, "create", { isNew: true, changes, model: entry.model.name });
+        await runAfterHooks(runtime.hooks, entry.model.name, db, "create", entry.result, hookCtx);
+      }
+    }
+    return rootEntries.map((entry) => entry.result);
+  }));
 }

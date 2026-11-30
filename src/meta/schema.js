@@ -27,7 +27,17 @@ export async function ensureMetaTables(db) {
       table.timestamp("created_at").notNullable();
       table.timestamp("updated_at").notNullable();
       table.timestamp("removed_at").nullable();
+      table.text("constraints").nullable();
     });
+    // Since 0.2.0: the model's multi-field constraints (models/constraints.js), so migrations can
+    // tell which were added or removed. Tables made by 0.1.x get the column here; NULL = none recorded.
+    if (!(await db.schema.hasColumn(META_MODELS_TABLE, "constraints"))) {
+      try {
+        await db.schema.alterTable(META_MODELS_TABLE, (table) => table.text("constraints").nullable());
+      } catch (error) {
+        if (!(await db.schema.hasColumn(META_MODELS_TABLE, "constraints"))) throw error; // another process added it
+      }
+    }
   }
 
   {

@@ -159,7 +159,7 @@ describe.each(eachDialect())("UnitOfWork - %s", ({ name, connect }) => {
       await withConnection(connect, async (db) => {
         const registry = await setupInvoiceRegistry(db);
         const hooks = new HookRegistry();
-        hooks.on("invoice", "beforeUpdate", (entity, dirty) => {
+        hooks.on("invoice", "beforeUpdate", (entity, { changes: dirty }) => {
           if (dirty.status === "paid" && !entity.notes) {
             dirty.notes = "auto-stamped by hook";
           }
@@ -267,8 +267,8 @@ describe.each(eachDialect())("UnitOfWork - %s", ({ name, connect }) => {
         const registry = await setupInvoiceRegistry(db);
         const hooks = new HookRegistry();
         const seenDirty = [];
-        hooks.on("invoice", "beforeUpdate", (entity, dirty) => seenDirty.push(["beforeUpdate", dirty]));
-        hooks.on("invoice", "afterUpdate", (entity, dirty) => seenDirty.push(["afterUpdate", dirty]));
+        hooks.on("invoice", "beforeUpdate", (entity, { changes: dirty }) => seenDirty.push(["beforeUpdate", dirty]));
+        hooks.on("invoice", "afterUpdate", (entity, { changes: dirty }) => seenDirty.push(["afterUpdate", dirty]));
 
         const uow = new UnitOfWork(db, registry, { hooks });
         await uow.create("invoice", { id: 1, status: "draft" });
@@ -283,7 +283,7 @@ describe.each(eachDialect())("UnitOfWork - %s", ({ name, connect }) => {
       });
     });
 
-    it("passes a pre-edit `original` snapshot as a third hook argument, distinct from entity's live value", async () => {
+    it("passes a pre-edit `original` snapshot in the hook context, distinct from entity's live value", async () => {
       // Regression test for a real gap found while writing a
       // transition-guard hook in a multi-module example: a hook
       // checking entity.status to see what the value WAS is wrong,
@@ -293,7 +293,7 @@ describe.each(eachDialect())("UnitOfWork - %s", ({ name, connect }) => {
       await withConnection(connect, async (db) => {
         const registry = await setupInvoiceRegistry(db);
         const hooks = new HookRegistry();
-        hooks.on("invoice", "beforeUpdate", (entity, dirty, original) => {
+        hooks.on("invoice", "beforeUpdate", (entity, { changes: dirty, original }) => {
           if (dirty.status === "draft" && original.status === "paid") {
             throw new Error("Cannot revert a paid invoice back to draft");
           }
@@ -314,7 +314,7 @@ describe.each(eachDialect())("UnitOfWork - %s", ({ name, connect }) => {
         const registry = await setupInvoiceRegistry(db);
         const hooks = new HookRegistry();
         let seenOriginalStatus;
-        hooks.on("invoice", "afterUpdate", (entity, dirty, original) => {
+        hooks.on("invoice", "afterUpdate", (entity, { changes: dirty, original }) => {
           seenOriginalStatus = original.status;
         });
 
@@ -351,7 +351,7 @@ describe.each(eachDialect())("UnitOfWork - %s", ({ name, connect }) => {
       await withConnection(connect, async (db) => {
         const registry = await setupInvoiceRegistry(db);
         const hooks = new HookRegistry();
-        hooks.on("invoice", "beforeUpdate", (entity, dirty) => {
+        hooks.on("invoice", "beforeUpdate", (entity, { changes: dirty }) => {
           if (dirty.status === "sent") throw new Error("blocked");
         });
 

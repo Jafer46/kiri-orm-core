@@ -1,4 +1,5 @@
 import { InvalidModelDefinitionError } from "./errors.js";
+import { mergeConstraintInputs } from "./constraints.js";
 
 /**
  * Model inheritance, in the shape of Odoo's `_inherit` - which Odoo
@@ -155,13 +156,14 @@ export function foldModel(name, specs, stack = []) {
   if (stack.includes(name)) {
     throw new InvalidModelDefinitionError(`Circular mixins: ${[...stack, name].join(" -> ")}`);
   }
-  const state = { table: undefined, primaryKey: undefined, fields: {}, relations: {}, origins: {} };
+  const state = { table: undefined, primaryKey: undefined, fields: {}, relations: {}, origins: {}, constraints: {} };
 
   for (const layer of specs.get(name).layers) {
     for (const mixinName of layer.def.mixins ?? []) {
       // A mixin contributes its fields and relations - never its name or table.
       const mixin = foldModel(mixinName, specs, [...stack, name]);
       applyPart(state, name, mixin.fields, mixin.relations, `mixin "${mixinName}"`);
+      mergeConstraintInputs(state.constraints, mixin.constraints);
       // A mixin may declare the primary key its models get; one set on the model itself wins.
       if (mixin.primaryKey !== undefined) state.primaryKey = mixin.primaryKey;
     }
@@ -175,6 +177,7 @@ export function foldModel(name, specs, stack = []) {
       state.table = layer.def.table;
     }
     applyPart(state, name, layer.def.fields ?? {}, layer.def.relations ?? {}, layerLabel(layer));
+    mergeConstraintInputs(state.constraints, layer.def.constraints);
   }
   return state;
 }

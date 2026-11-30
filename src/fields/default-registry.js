@@ -9,6 +9,7 @@ import { datetimeType } from "./types/datetime.js";
 import { jsonType } from "./types/json.js";
 import { enumType } from "./types/enum.js";
 import { uuidType } from "./types/uuid.js";
+import { decimalType } from "./types/decimal.js";
 
 /**
  * The registry used by defineField()/validateValue()/castValue() when
@@ -28,7 +29,8 @@ export function createDefaultFieldTypeRegistry() {
     .register(datetimeType)
     .register(jsonType)
     .register(enumType)
-    .register(uuidType);
+    .register(uuidType)
+    .register(decimalType);
   return registry;
 }
 

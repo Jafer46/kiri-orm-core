@@ -20,3 +20,17 @@ export class ValidationError extends Error {
     this.fieldErrors = fieldErrors;
   }
 }
+
+/**
+ * A prepared statement stopped fitting its table while a transaction was using it (since 0.2.0):
+ * another process changed the table (a migration, say) after this connection prepared a query on it.
+ * Postgres aborts the transaction, so nothing in it can be saved; run the whole transaction again.
+ * Outside a transaction the ORM retries the query on its own. The driver's error is `cause`.
+ */
+export class SchemaChangedError extends Error {
+  constructor(message, { cause } = {}) {
+    super(message, { cause });
+    this.name = "SchemaChangedError";
+    this.code = cause?.code;
+  }
+}

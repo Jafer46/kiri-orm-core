@@ -1,6 +1,7 @@
 import { castValue } from "../fields/cast-value.js";
 import { defaultFieldTypeRegistry } from "../fields/default-registry.js";
 import { ValidationError } from "./errors.js";
+import { filterValue } from "../fields/filter-value.js";
 
 /**
  * Converts a `{ fieldName: value }` equality filter into a
@@ -31,7 +32,7 @@ export function mapFilterToColumns(model, filter, fieldTypeRegistry = defaultFie
     }
     const columnName = model.columns[fieldName];
     columnFilter[columnName] =
-      value === null || value === undefined ? value : castValue(field, value, fieldTypeRegistry);
+      value === null || value === undefined ? value : filterValue(field, "=", value, fieldTypeRegistry);
   }
 
   return columnFilter;

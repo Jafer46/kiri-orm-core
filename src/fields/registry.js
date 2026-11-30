@@ -45,6 +45,7 @@ export class FieldTypeRegistry {
       );
     }
     this.#types.set(definition.name, definition);
+    this.version = (this.version ?? 0) + 1; // read plans cached per registry (crud/row-mapping.js) check it
     return this;
   }
 

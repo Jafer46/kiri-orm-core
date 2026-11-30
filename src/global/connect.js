@@ -1,5 +1,5 @@
 import { createConnection, closeConnection } from "../connection.js";
-import { guardTransactions } from "../dialect/transaction-guard.js";
+import { instrumentConnection } from "../dialect/transaction-guard.js";
 import { state } from "./state.js";
 
 /**
@@ -24,7 +24,7 @@ export function connect(configOrConnection) {
   // alive). A Knex instance the app passed in is the app's to close, so it is left alone.
   const previous = state.ownsConnection ? state.connection : null;
   const ownsNew = typeof configOrConnection !== "function";
-  const next = ownsNew ? createConnection(configOrConnection) : guardTransactions(configOrConnection);
+  const next = ownsNew ? createConnection(configOrConnection) : instrumentConnection(configOrConnection);
   state.connection = next;
   state.ownsConnection = ownsNew;
   if (previous && previous !== next) closeWhenIdle(previous);

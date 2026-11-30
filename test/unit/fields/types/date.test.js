@@ -22,8 +22,21 @@ describe("date field type", () => {
     expect(castValue(field, "2026-01-15T23:30:00Z")).toBe("2026-01-15"); // time ignored without a timeZone
   });
 
-  it("casts a Date object to its calendar day", () => {
-    expect(castValue(field, new Date(2026, 0, 15))).toBe("2026-01-15");
+  it("casts a Date at local midnight (a date picker's) to that local day, in every time zone", () => {
+    expect(castValue(field, new Date(2024, 0, 1))).toBe("2024-01-01"); // Tokyo: 2023-12-31T15:00Z
+    expect(castValue(field, new Date(2024, 1, 29))).toBe("2024-02-29");
+  });
+
+  it("casts a Date at UTC midnight to that UTC day, and any other instant to its UTC day", () => {
+    expect(castValue(field, new Date("2024-01-01"))).toBe("2024-01-01"); // New York: Dec 31, 19:00 local
+    expect(castValue(field, new Date(Date.UTC(2026, 0, 15)))).toBe("2026-01-15");
+    expect(castValue(field, new Date("2026-01-15T23:30:00Z"))).toBe("2026-01-15");
+    expect(castValue(field, new Date("2026-01-15T00:30:00+03:00"))).toBe("2026-01-14"); // 21:30 UTC the day before
+  });
+
+  it("a string keeps the day as written, whatever its offset", () => {
+    expect(castValue(field, "2024-01-01T22:00:00-05:00")).toBe("2024-01-01");
+    expect(castValue(field, "2024-01-01T01:00:00+09:00")).toBe("2024-01-01");
   });
 
   it("throws CastError for an unparseable string or an Invalid Date", () => {

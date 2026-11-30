@@ -5,6 +5,7 @@ import { UnitOfWork } from "../uow/unit-of-work.js";
 import { ModelHandle } from "./model-handle.js";
 import { ReportHandle } from "../reports/report-handle.js";
 import { NPlusOneError, scanForNPlusOne, watchForNPlusOne } from "../diagnostics/n-plus-one.js";
+import { resolveDb } from "../transaction/context.js";
 
 const RESERVED_CLIENT_PROPERTIES = new Set([
   "db",
@@ -72,7 +73,10 @@ export class OrmClient {
     this.db = db;
     this.modelRegistry = modelRegistry;
     this.hooks = hooks;
-    this.unitOfWork = new UnitOfWork(db, modelRegistry, { hooks, trx });
+    // One object per row only inside client.transaction(), like the global API's withIdentityMap().
+    // Before 0.2.0 a client kept every object it ever read: a long-lived client returned stale
+    // values after other writes, and its memory only grew.
+    this.unitOfWork = new UnitOfWork(db, modelRegistry, { hooks, trx, identityMap: trx !== undefined });
     this.models = this.#buildModelsProxy();
     this.reportDescriptors = reports;
     this.reports = this.#buildReportsProxy(reports);
@@ -157,7 +161,7 @@ export class OrmClient {
    * @param {object} [options] - `threshold`, `windowMs`, `statements`
    */
   async detectNPlusOne(fn, options = {}) {
-    return scanForNPlusOne(this.unitOfWork.trx ?? this.db, fn, options);
+    return scanForNPlusOne(resolveDb(this.db, this.unitOfWork.trx), fn, options);
   }
 
   /** Like detectNPlusOne(), but throws an NPlusOneError (with `.findings`) if anything repeated. */
@@ -169,7 +173,7 @@ export class OrmClient {
 
   /** A live console watcher for development; returns the monitor (`.detach()` to stop). */
   watchNPlusOne(options = {}) {
-    return watchForNPlusOne(this.unitOfWork.trx ?? this.db, options);
+    return watchForNPlusOne(resolveDb(this.db, this.unitOfWork.trx), options);
   }
 
   async sync() {
@@ -184,7 +188,7 @@ export class OrmClient {
    * @returns {Promise<Array<{ model: string, table: string, synced: boolean }>>}
    */
   async syncSequences() {
-    return syncRegistrySequences(this.unitOfWork.trx ?? this.db, this.modelRegistry);
+    return syncRegistrySequences(resolveDb(this.db, this.unitOfWork.trx), this.modelRegistry);
   }
 
   /**
@@ -202,7 +206,8 @@ export class OrmClient {
    * @returns {Promise<T>}
    */
   async transaction(fn) {
-    return this.db.transaction(async (trx) => {
+    // Inside another transaction (this client's or the global API's), a savepoint in it.
+    return resolveDb(this.db).transaction(async (trx) => {
       const txClient = new OrmClient(this.db, this.modelRegistry, this.hooks, trx, this.moduleServices, this.reportDescriptors);
       return fn(txClient);
     });

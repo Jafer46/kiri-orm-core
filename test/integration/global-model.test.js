@@ -103,12 +103,12 @@ describe("createModel (Mongoose-style global API)", () => {
     expect(order).toEqual(["first", "second", "afterCreate"]);
   });
 
-  it("a beforeUpdate hook receives the pre-edit `original` snapshot as its third argument", async () => {
+  it("a beforeUpdate hook receives the pre-edit `original` snapshot in its context", async () => {
     let seenOriginalName;
     const User = createModel("user", {
       fields: { id: { type: "integer", required: true }, name: { type: "char", required: true } },
       hooks: {
-        beforeUpdate: (entity, dirty, original) => {
+        beforeUpdate: (entity, { original }) => {
           seenOriginalName = original.name;
         },
       },
@@ -125,8 +125,8 @@ describe("createModel (Mongoose-style global API)", () => {
     const User = createModel("user", {
       fields: { id: { type: "integer", required: true }, name: { type: "char", required: true } },
       hooks: {
-        beforeUpdate: (entity, dirty) => {
-          if (dirty.name === "Blocked") throw new Error("nope");
+        beforeUpdate: (entity, { changes }) => {
+          if (changes.name === "Blocked") throw new Error("nope");
         },
       },
     });

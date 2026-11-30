@@ -71,7 +71,7 @@ describe.each(eachDialect())("OrmClient - %s", ({ name }) => {
     await client.close();
   });
 
-  it("find/findOne/create return tracked entities with working save()/delete()", async () => {
+  it("find/findOne/create return documents with working save()/delete(); one object per row inside client.transaction()", async () => {
     const client = createClient(connectionConfigFor(name), { models: invoicingModels() });
     await client.sync();
 
@@ -85,7 +85,14 @@ describe.each(eachDialect())("OrmClient - %s", ({ name }) => {
 
     const [found] = await client.models.invoice.find({ id: 1 });
     expect(found.status).toBe("paid");
-    expect(found).toBe(invoice); // identity map still applies through the client
+    expect(found).not.toBe(invoice); // outside a transaction: fresh objects, fresh data (since 0.2.0)
+    expect(client.unitOfWork.identityMap.size).toBe(0);
+
+    await client.transaction(async (tx) => {
+      const a = await tx.models.invoice.findOne({ id: 1 });
+      const [b] = await tx.models.invoice.find({ id: 1 });
+      expect(b).toBe(a); // identity map inside the transaction
+    });
 
     await client.close();
   });

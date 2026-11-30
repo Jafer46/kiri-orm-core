@@ -49,6 +49,9 @@ npm install pg               # Postgres
 
 The package is ES-modules only (`import`, not `require`).
 
+**Upgrading from 0.1.x?** 0.2 changes hook arguments and a few defaults: read
+https://kiri-orm.vercel.app/guide/upgrading-0-2 first, and upgrade `@kiri-orm/cli` to 0.2.3 with it.
+
 ## Quick start
 
 **1. Connect, once, at startup.**
@@ -115,10 +118,12 @@ back as real JavaScript types (`Date`, `boolean`, parsed JSON).
 
 ## Field types
 
-`char` · `text` · `integer` · `float` · `boolean` · `date` · `datetime` · `json` · `uuid` · `enum`
+`char` · `text` · `integer` · `float` · `decimal` · `boolean` · `date` · `datetime` · `json` · `uuid` · `enum`
 
 Common options: `required`, `unique`, `index`, `default`, `maxLength`. An `enum` takes
-`values: [...]` and is enforced by a real `CHECK` constraint.
+`values: [...]` and is enforced by a real `CHECK` constraint. A `decimal` is exact (money):
+`{ type: "decimal", precision: 12, scale: 2 }` holds `"1234.50"`. Uniques and indexes across
+several fields go on the model: `constraints: { unique: [["orgId", "email"]] }`.
 
 ## Querying
 
@@ -233,19 +238,22 @@ await Order.aggregate(
 
 ## Transactions
 
-Every method accepts `{ trx }`. If the callback throws, nothing in it is committed.
+Every model call made inside `transaction(fn)` joins it, including calls in your own functions
+and in hooks. If the callback throws, nothing in it is committed.
 
 ```js
-import { transaction } from "@kiri-orm/core";
+import { transaction, afterCommit } from "@kiri-orm/core";
 
-await transaction(async (trx) => {
-  const order = await Order.create({ customerId: 7 }, { trx });
-  await OrderItem.createMany(
-    items.map((i) => ({ orderId: order.id, ...i })),
-    { trx },
-  );
+await transaction(async () => {
+  const order = await Order.create({ customerId: 7 });
+  await OrderItem.createMany(items.map((i) => ({ orderId: order.id, ...i })));
+  afterCommit(() => queue.publish("order.placed", order.id)); // only once it's committed
 });
 ```
+
+Also: `upsert()` / `upsertMany()` by a unique key, `Value.increment()` for atomic counters,
+`find(filter, { lock: "update" })` row locks, and the same `UniqueViolationError` (and friends)
+on both databases.
 
 ## Hooks and computed fields
 
@@ -258,15 +266,19 @@ createModel("post", {
     beforeCreate(data) {
       data.slug ??= slugify(data.title);
     },
-    afterCreate(post) {
-      console.log("created", post.id);
+    beforeUpdate(post, { changes, original }) {
+      if ("status" in changes && original.status === "archived") throw new Error("archived");
+    },
+    afterCommit(post, ctx) {
+      if (ctx.event === "create") search.index(post);
     },
   },
 });
 ```
 
 Hooks: `beforeCreate`, `afterCreate`, `beforeUpdate`, `afterUpdate`, `beforeSave`, `afterSave`,
-`beforeDelete`, `afterDelete`.
+`beforeDelete`, `afterDelete`, `afterCommit`. Each receives `(record, ctx)`, and a write and its
+hooks succeed or fail together.
 
 A computed field is derived when read, never stored, and can still be filterable:
 
@@ -322,7 +334,7 @@ export default {
 ## Two APIs, one engine
 
 The examples above use the **Global API**: call `connect()` once and import models anywhere. If
-you need several connections at once, or an identity map scoped to a single request, the **Client
+you need several connections at once, or an identity map scoped to a transaction, the **Client
 API** wraps the same engine in an object you pass around explicitly:
 
 ```js

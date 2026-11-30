@@ -1,5 +1,7 @@
 import { listModelsMeta, getFieldsMeta } from "../meta/query.js";
 import { RELATION_TYPES } from "../relations/define-relation.js";
+import { changedColumnOptions } from "../schema/alter-column.js";
+import { constraintList, parseStoredConstraints } from "../meta/upsert.js";
 
 // Since Phase 7, relations are stored as rows in `_meta_fields` alongside
 // scalar fields (see meta/upsert.js). They aren't columns, so they must
@@ -47,7 +49,14 @@ async function getColumnFieldsMeta(db, modelName) {
  *   (e.g. an explicit `column` option was added/changed). Not a
  *   heuristic guess, same reasoning as renameModels above.
  * @property {Object[]} typeChanges - { fieldName, from, to } - flagged
- *   but never auto-migrated (see generateMigration).
+ *   but never auto-migrated (see generateMigration). A decimal's precision or scale counts as
+ *   its type ("decimal(12,2)" -> "decimal(12,4)"): on SQLite the stored integers would need rescaling.
+ * @property {Object[]} optionChanges - { fieldName, column, changes, from, to } (since 0.2.0): the
+ *   column options that changed (required, unique, index, default, maxLength, enum values), with
+ *   the recorded and current descriptors; applied with alterColumn() (schema/alter-column.js).
+ * @property {Object[]} addConstraints - model constraints (constraints: { unique, index }) not
+ *   recorded yet: { kind, name, fields, columns } (since 0.2.0)
+ * @property {Object[]} dropConstraints - recorded ones the model no longer declares, same shape
  * @property {{removed: string[], added: string[]}|null} possibleFieldRenames -
  *   advisory only, same rationale as possibleModelRenames but at the
  *   field level (e.g. `customerId` renamed to `clientId` in code).
@@ -157,7 +166,8 @@ export async function diffSchema(db, modelRegistry, options = {}) {
     }
     // the models this one holds foreign keys to, so it can be dropped before them
     const references = allRows.filter((row) => row.type === "belongsTo").map((row) => parseFieldOptions(row.options).model);
-    dropModels.push({ modelName, tableName: previousRow.table_name, fields, columns, references });
+    const constraints = parseStoredConstraints(previousRow.constraints);
+    dropModels.push({ modelName, tableName: previousRow.table_name, fields, columns, references, constraints });
   }
   // With real foreign keys a table can't be dropped while another still points at it:
   // drop the referencing (child) tables first.
@@ -220,24 +230,50 @@ export async function diffSchema(db, modelRegistry, options = {}) {
 
     const columnRenames = [];
     const typeChanges = [];
+    const optionChanges = [];
+    const compareField = (previousRow, fieldName) => {
+      const field = model.fields[fieldName];
+      const previous = parseFieldOptions(previousRow.options) ?? {};
+      const typeName = (f, type) => (type === "decimal" ? `decimal(${f.precision ?? 15},${f.scale ?? 2})` : type);
+      const from = typeName(previous, previousRow.type);
+      const to = typeName(field, field.type);
+      if (from !== to) {
+        typeChanges.push({ fieldName, from, to });
+        return;
+      }
+      if (isPrimary(field, model.columns[fieldName]) || isPrimary(previous, previousRow.column)) return;
+      const changes = changedColumnOptions(previous, field);
+      if (changes.length > 0) optionChanges.push({ fieldName, column: model.columns[fieldName], changes, from: previous, to: field });
+    };
     for (const row of previousFieldRows) {
       if (!currentFieldNames.has(row.name)) continue;
-      const field = model.fields[row.name];
       const currentColumn = model.columns[row.name];
       if (currentColumn !== row.column) {
         columnRenames.push({ fieldName: row.name, fromColumn: row.column, toColumn: currentColumn });
       }
-      if (field.type !== row.type) {
-        typeChanges.push({ fieldName: row.name, from: row.type, to: field.type });
-      }
+      compareField(row, row.name);
     }
+    for (const rename of renameFields) {
+      compareField(previousFieldRows.find((r) => r.name === rename.from), rename.to);
+    }
+
+    // Multi-field constraints, by name: a renamed table or column gives a new name, so the old
+    // index is dropped and the new one added.
+    const previousModelRow = previousModelRows.find((r) => r.name === sourceMetaName);
+    const recorded = parseStoredConstraints(previousModelRow?.constraints);
+    const current = constraintList(model.constraints);
+    const addConstraints = current.filter((c) => !recorded.some((r) => r.name === c.name));
+    const dropConstraints = recorded.filter((r) => !current.some((c) => c.name === r.name));
 
     const hasChanges =
       addFields.length ||
       dropFields.length ||
       renameFields.length ||
       columnRenames.length ||
-      typeChanges.length;
+      typeChanges.length ||
+      optionChanges.length ||
+      addConstraints.length ||
+      dropConstraints.length;
 
     if (hasChanges) {
       fieldChanges[modelName] = {
@@ -246,6 +282,9 @@ export async function diffSchema(db, modelRegistry, options = {}) {
         renameFields,
         columnRenames,
         typeChanges,
+        optionChanges,
+        addConstraints,
+        dropConstraints,
         possibleFieldRenames,
       };
     }
@@ -258,6 +297,10 @@ export async function diffSchema(db, modelRegistry, options = {}) {
     possibleModelRenames,
     fieldChanges,
   };
+}
+
+function isPrimary(field, columnName) {
+  return field.primary === undefined ? columnName === "id" : field.primary === true;
 }
 
 function parseFieldOptions(options) {

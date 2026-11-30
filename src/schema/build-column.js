@@ -1,4 +1,6 @@
 import { defaultColumnBuilderRegistry } from "./default-column-builders.js";
+import { decimalType, toScaledInteger } from "../fields/types/decimal.js";
+import { dateType } from "../fields/types/date.js";
 
 /**
  * Adds one column to a Knex table builder for the given field, then
@@ -27,7 +29,7 @@ export function buildColumn(table, columnName, field, registry = defaultColumnBu
   if (isPrimary) {
     if (field.autoId === "increment") return table.increments(columnName);
     let idColumn = registry.get(field.type)(table, columnName, field).primary();
-    if (field.default !== undefined && typeof field.default !== "function") idColumn = idColumn.defaultTo(field.default);
+    if (field.default !== undefined && typeof field.default !== "function") idColumn = idColumn.defaultTo(storedDefault(table, field));
     return idColumn;
   }
 
@@ -38,8 +40,32 @@ export function buildColumn(table, columnName, field, registry = defaultColumnBu
   if (field.unique) column = column.unique();
   if (field.index) column = column.index();
   if (field.default !== undefined && typeof field.default !== "function") {
-    column = column.defaultTo(field.default);
+    column = column.defaultTo(storedDefault(table, field));
   }
 
   return column;
+}
+
+/**
+ * A static default in the column's stored form, for the SQL DEFAULT clause: a decimal as its
+ * scaled integer on SQLite; a `date` as "YYYY-MM-DD" and a `datetime` Date as epoch milliseconds
+ * on SQLite / ISO text on Postgres - what the ORM itself writes. Before 0.2.0 a Date default went
+ * in as its toString() ("Sat Jun 01 2024 ... GMT+0900"): unreadable rows from raw inserts on
+ * SQLite, and syncModels() failing on Postgres.
+ *
+ * @param {boolean|import('knex').Knex.CreateTableBuilder} sqliteOrTable - a table builder, or whether the database is SQLite
+ * @param {import('../fields/define-field.js').FieldDescriptor} field
+ */
+export function storedDefault(sqliteOrTable, field) {
+  const sqlite =
+    typeof sqliteOrTable === "boolean" ? sqliteOrTable : String(sqliteOrTable.client?.config?.client ?? "").includes("sqlite");
+  const value = field.default;
+  if (value === null || value === undefined) return value;
+  if (field.type === "decimal") {
+    const exact = decimalType.cast(field, value);
+    return sqlite ? toScaledInteger(exact, field.scale ?? 2) : exact;
+  }
+  if (field.type === "date") return dateType.cast(field, value);
+  if (field.type === "datetime" && value instanceof Date) return sqlite ? value.getTime() : value.toISOString();
+  return value;
 }

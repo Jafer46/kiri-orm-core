@@ -5,6 +5,7 @@ import { planAggregate } from "../crud/aggregate-spec.js";
 import { defaultFieldTypeRegistry } from "../fields/default-registry.js";
 import { toAggregateOptions } from "./define-report.js";
 import { ReportDefinitionError } from "./errors.js";
+import { resolveDb } from "../transaction/context.js";
 
 /**
  * Runs a report (see defineReport()). Every call is one SQL statement, whatever the grain,
@@ -102,7 +103,7 @@ export class ReportHandle {
 
     const fieldTypeRegistry = this.#env.fieldTypeRegistry ?? defaultFieldTypeRegistry;
     const ctx = {
-      db: options.trx ?? this.#env.db(),
+      db: resolveDb(this.#env.db(), options.trx),
       model,
       filter: [...toTerms(descriptor.where), ...toTerms(filter)],
       options: { ...this.#prepared.aggregateOptions, orderBy, limit: options.limit, offset: options.offset },

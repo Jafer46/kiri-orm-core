@@ -73,7 +73,8 @@ function parseString(field, raw) {
   return format(y, m, d);
 }
 
-function fromDateObject(dt) {
+/** A Date built from local components (the pg driver's parse of a stored `date`) -> that local day. */
+function fromLocalDateObject(dt) {
   if (Number.isNaN(dt.getTime())) return null;
   return format(dt.getFullYear(), dt.getMonth() + 1, dt.getDate());
 }
@@ -93,6 +94,10 @@ const DAY_MS = 86_400_000;
  *     wrote it, so the local day is the right one.
  * An instant at exactly UTC midnight is read as that UTC day, one at exactly local midnight as
  * that local day; anything else (a date carrying a time) falls back to the UTC day.
+ *
+ * A Date passed in as a value uses the same rule (since 0.2.0): a date picker's
+ * `new Date(2024, 0, 1)` is the 1st in every time zone (Tokyo: 2023-12-31T15:00Z is local
+ * midnight), and `new Date("2024-01-01")` is the 1st too (UTC midnight).
  */
 function fromEpochMs(ms) {
   if (!Number.isFinite(ms)) return null;
@@ -101,11 +106,19 @@ function fromEpochMs(ms) {
   const utcDay = format(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
   if (((ms % DAY_MS) + DAY_MS) % DAY_MS === 0) return utcDay;
   const isLocalMidnight = dt.getHours() === 0 && dt.getMinutes() === 0 && dt.getSeconds() === 0 && dt.getMilliseconds() === 0;
-  return isLocalMidnight ? fromDateObject(dt) : utcDay;
+  return isLocalMidnight ? fromLocalDateObject(dt) : utcDay;
 }
 
 export const dateType = {
   name: "date",
+
+  /**
+   * A stored Postgres `date` arrives as a Date the pg driver built at LOCAL midnight of that day,
+   * so it is read back with local getters - unlike a Date passed in, which means its UTC day.
+   */
+  fromStorage(field, value, dialect) {
+    return dialect === "postgres" && value instanceof Date ? fromLocalDateObject(value) ?? value : value;
+  },
 
   // validate stays strict: it only accepts the canonical stored form.
   validate(field, value) {
@@ -127,7 +140,7 @@ export const dateType = {
   cast(field, value) {
     let result = null;
     if (typeof value === "string") result = parseString(field, value);
-    else if (value instanceof Date) result = fromDateObject(value);
+    else if (value instanceof Date) result = fromEpochMs(value.getTime()); // same rule as epoch ms (since 0.2.0)
     else if (typeof value === "number") result = fromEpochMs(value);
 
     if (result === null) {

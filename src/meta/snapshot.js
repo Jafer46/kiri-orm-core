@@ -1,4 +1,5 @@
 import { META_MODELS_TABLE, META_FIELDS_TABLE } from "./reserved-tables.js";
+import { parseStoredConstraints } from "./upsert.js";
 
 /**
  * A portable, id-free picture of one model's rows in `_meta_models` /
@@ -15,6 +16,8 @@ import { META_MODELS_TABLE, META_FIELDS_TABLE } from "./reserved-tables.js";
  * @typedef {Object} ModelMetaSnapshot
  * @property {string} table_name
  * @property {boolean} removed
+ * @property {Array<{ kind: string, name: string, fields: string[], columns: string[] }>} [constraints] - since 0.2.0;
+ *   absent in migrations generated before, which then leave the stored value alone
  * @property {Array<{
  *   name: string, column: string, type: string, required: boolean,
  *   is_unique: boolean, is_indexed: boolean, options: unknown, removed: boolean
@@ -43,6 +46,7 @@ export async function snapshotModelMeta(db, modelName) {
   return {
     table_name: model.table_name,
     removed: model.removed_at !== null && model.removed_at !== undefined,
+    constraints: parseStoredConstraints(model.constraints),
     fields: rows.map((row) => ({
       name: row.name,
       column: row.column,
@@ -84,6 +88,7 @@ export async function restoreModelMeta(db, modelName, snapshot) {
     updated_at: now,
     removed_at: snapshot.removed ? now : null,
   };
+  if (snapshot.constraints !== undefined) modelValues.constraints = JSON.stringify(snapshot.constraints);
   let modelId;
   if (existing) {
     modelId = existing.id;

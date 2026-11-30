@@ -32,10 +32,14 @@ describe.each(MATRIX)("select - $name", ({ surface, run }) => {
         expect(sql).not.toMatch(col("body", "meta", "author_id"));
       }));
 
-    it("without `select` it is still select * with every field (unchanged behaviour)", () =>
+    it("without `select` it reads every field (select *; on Postgres every column by name, since 0.2.0)", () =>
       setup(async (api, db) => {
         const { queries, result } = await captureQueries(db, () => api.findOne("post", { id: 1 }));
-        expect(selects(queries)[0].sql).toMatch(/\*/);
+        // A prepared Postgres statement names its columns, so a column another process adds later
+        // doesn't change what the statement returns ("cached plan must not change result type").
+        const sql = selects(queries)[0].sql;
+        if (/\$1/.test(sql)) expect(sql).toMatch(/^select "id", "author_id", "title", "body", "views", "status", "meta", "published_at" from "post"/);
+        else expect(sql).toMatch(/\*/);
         expect(keys(result)).toEqual(["authorId", "body", "id", "meta", "publishedAt", "status", "title", "views"]);
       }));
 
@@ -149,12 +153,12 @@ describe.each(MATRIX)("select - $name", ({ surface, run }) => {
         expect(post.pinned.body).toBe("c3");
       }));
 
-    it("belongsToMany: three queries, the pivot only reads its two link columns", () =>
+    it("belongsToMany: two queries, the pivot joined to the selected columns (since 0.2.0; was three)", () =>
       setup(async (api, db) => {
         const { queries, result } = await captureQueries(db, () => api.find("post", [["id", "in", [1, 2, 3, 4]]], { orderBy: "id", with: { tags: { select: ["name"] } } }));
         const reads = selects(queries);
-        expect(reads).toHaveLength(3);
-        expect(reads[1].sql).toMatch(col("post_id", "tag_id"));
+        expect(reads).toHaveLength(2);
+        expect(reads[1].sql).toMatch(/join/i);
         expect(reads[1].sql).not.toMatch(/\*/);
         expect(result.map((p) => p.tags.map((t) => t.name).sort())).toEqual([["code", "math"], ["code"], ["ai"], []]);
         for (const post of result) for (const tag of post.tags) expect(keys(tag)).toEqual(["name"]);
@@ -203,7 +207,7 @@ describe.each(MATRIX)("select - $name", ({ surface, run }) => {
         expect(keys(post.comments[0])).toContain("likes");
         expect(post.tags).toHaveLength(2);
         expect("pinned" in post).toBe(false);
-        expect(selects(queries)).toHaveLength(1 + 1 + 1 + 2); // post, author, comments, tags + pivot
+        expect(selects(queries)).toHaveLength(1 + 1 + 1 + 1); // post, author, comments, tags (joined to the pivot)
       }));
 
     it("the same relation named twice loads once; an explicit select beats a bare name", () =>
@@ -270,7 +274,7 @@ describe.each(MATRIX)("select - $name", ({ surface, run }) => {
 
         expect(large.result).toHaveLength(60);
         expect(selects(large.queries).length).toBe(selects(small.queries).length);
-        expect(selects(large.queries)).toHaveLength(6); // posts, author, comments, comment users, pivot, tags
+        expect(selects(large.queries)).toHaveLength(5); // posts, author, comments, comment users, tags (joined to the pivot)
       }));
   });
 });

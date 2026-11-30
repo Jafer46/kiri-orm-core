@@ -4,6 +4,7 @@ import { resolveOnDelete } from "./foreign-keys.js";
 import { primaryKeyOf } from "../models/primary-key.js";
 import { IN_LIST_CHUNK } from "../crud/chunk.js";
 import { chunkArray } from "../crud/insert-many.js";
+import { resolveDb } from "../transaction/context.js";
 
 // Since foreign keys became real database constraints (see foreign-keys.js), the database applies
 // onDelete itself and a delete is a single statement. Everything in this file is therefore only
@@ -151,7 +152,7 @@ export async function deleteRowsWithCascade(db, modelRegistry, model, where, opt
         `Remove the relations that point at it, or declare a primary key.`
     );
   }
-  const baseDb = options.trx ?? db;
+  const baseDb = resolveDb(db, options.trx);
   const idColumn = model.columns[key];
   const ids = (await baseDb(model.tableName).where(where).select(idColumn)).map((row) => row[idColumn]);
   if (ids.length === 0) return 0;

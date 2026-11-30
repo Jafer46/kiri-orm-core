@@ -14,3 +14,5 @@ export * from "./uow/index.js";
 export * from "./client/index.js";
 export * from "./global/index.js";
 export * from "./dto/index.js";
+export { afterCommit } from "./transaction/after-commit.js";
+export { resolveDb, ambientTransaction } from "./transaction/context.js";

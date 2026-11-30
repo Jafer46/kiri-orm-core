@@ -1,3 +1,4 @@
+export declare function castLeafValue(field: any, fieldName: any, op: any, value: any, fieldTypeRegistry: any): any;
 /**
  * Compiles a domain array into a function suitable for
  * `queryBuilder.where(compileDomain(model, domain))`. Field names are
@@ -28,3 +29,5 @@ export declare function compileDomain(model: import('../models/define-model.js')
  * @param {import('./parse.js').DomainNode} ast
  */
 export declare function compileParsedDomain(model: any, ast: import('./parse.js').DomainNode, fieldTypeRegistry?: import("../fields/registry.js").FieldTypeRegistry, modelRegistry?: undefined): (qb: import('knex').Knex.QueryBuilder) => void;
+/** A LIKE pattern (% any run, _ one character) as the equivalent GLOB pattern, other characters literal. */
+export declare function likeToGlob(pattern: any): string;

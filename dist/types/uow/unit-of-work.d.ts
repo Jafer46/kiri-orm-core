@@ -24,6 +24,7 @@ export declare class UnitOfWork {
     hooks: HookRegistry;
     trx: import("knex").Knex.Transaction<any, any[]> | undefined;
     identityMap: Map<any, any>;
+    tracksIdentity: boolean;
     /**
      * @param {import('knex').Knex} db
      * @param {import('../models/registry.js').ModelRegistry} modelRegistry
@@ -31,11 +32,14 @@ export declare class UnitOfWork {
      * @param {import('../fields/registry.js').FieldTypeRegistry} [options.fieldTypeRegistry]
      * @param {HookRegistry} [options.hooks]
      * @param {import('knex').Knex.Transaction} [options.trx]
+     * @param {boolean} [options.identityMap] - keep one object per row across reads (default true).
+     *   False: every read returns fresh objects and nothing is retained - for a long-lived unit.
      */
     constructor(db: import('knex').Knex, modelRegistry: import('../models/registry.js').ModelRegistry, options?: {
         fieldTypeRegistry?: import('../fields/registry.js').FieldTypeRegistry;
         hooks?: HookRegistry;
         trx?: import('knex').Knex.Transaction;
+        identityMap?: boolean;
     });
     /**
      * @param {string} modelName
@@ -71,9 +75,10 @@ export declare class UnitOfWork {
      * @param {{ trx?: import('knex').Knex.Transaction }} [options]
      * @returns {Promise<Record<string, unknown>>}
      */
-    create(modelName: string, data: Record<string, unknown>, options?: {
-        trx?: import('knex').Knex.Transaction;
-    }): Promise<Record<string, unknown>>;
+    /** Insert or update by `conflict` key, as tracked entities (see crud/upsert.js). Since 0.2.0. */
+    upsert(modelName: any, data: any, options?: {}): Promise<any>;
+    upsertMany(modelName: any, dataList: any, options?: {}): Promise<any>;
+    create(modelName: any, data: any, options?: {}): Promise<object>;
     /**
      * Creates many records as tracked entities with a query count that
      * does not grow with the number of records, including any
@@ -129,11 +134,10 @@ export declare class UnitOfWork {
      * @param {Record<string, unknown>} entity
      * @param {{}} [options]
      */
-    saveEntity(entity: Record<string, unknown>, options?: {}): Promise<Record<string, unknown>>;
+    saveEntity(entity: Record<string, unknown>, options?: {}): Promise<any>;
     /**
-     * Called by a tracked entity's `.delete()`. Runs `beforeDelete`,
-     * issues the DELETE, removes the entity from the identity map, then
-     * runs `afterDelete`.
+     * Called by a tracked entity's `.delete()`: hooks and the DELETE as one unit, then the entity
+     * leaves the identity map.
      *
      * @param {Record<string, unknown>} entity
      * @param {{}} [options]

@@ -17,7 +17,9 @@ export function createDefaultColumnBuilderRegistry() {
 
   registry.register("integer", (table, columnName) => table.integer(columnName));
 
-  registry.register("float", (table, columnName) => table.float(columnName));
+  // `double`: an 8-byte float on both databases. Before 0.2.0 this was table.float(), which is a
+  // 4-byte `real` on Postgres (about 7 significant digits: 123456.789 read back as 123456.79).
+  registry.register("float", (table, columnName) => table.double(columnName));
 
   registry.register("boolean", (table, columnName) => table.boolean(columnName));
 
@@ -25,7 +27,15 @@ export function createDefaultColumnBuilderRegistry() {
 
   registry.register("datetime", (table, columnName) => table.datetime(columnName));
 
-  registry.register("json", (table, columnName) => table.json(columnName));
+  // `jsonb` on Postgres since 0.2.0 (`json` before): it can be compared, indexed and grouped.
+  // SQLite stores either as text.
+  registry.register("json", (table, columnName) => table.jsonb(columnName));
+
+  // Exact numbers: numeric(precision, scale) on Postgres; on SQLite, which has no exact decimal
+  // type, an integer holding the value scaled by 10^scale (see fields/types/decimal.js).
+  registry.register("decimal", (table, columnName, field) =>
+    isSqliteTable(table) ? table.bigInteger(columnName) : table.decimal(columnName, field.precision ?? 15, field.scale ?? 2)
+  );
 
   registry.register("uuid", (table, columnName) => table.uuid(columnName));
 
@@ -34,6 +44,10 @@ export function createDefaultColumnBuilderRegistry() {
   );
 
   return registry;
+}
+
+function isSqliteTable(table) {
+  return String(table.client?.config?.client ?? table.client?.dialect ?? "").includes("sqlite");
 }
 
 export const defaultColumnBuilderRegistry = createDefaultColumnBuilderRegistry();

@@ -12,158 +12,157 @@ import { expandSelect } from "../crud/select.js";
 export const ENTITY_META = Symbol("entityMeta");
 
 /**
- * Deep-clones a field's value where "deep" actually matters for
- * dirty-tracking correctness: Date objects and JSON values are
- * mutable, so entity's live value and its original snapshot need to
- * be genuinely independent objects from the moment the entity is
- * created - not two references to the same object, which a shallow
- * `{...record}` would produce. Every other field type is a JS
- * primitive and is safe to share as-is (primitives can't be mutated
- * in place at all).
- *
- * @param {unknown} value
- * @param {import('../fields/define-field.js').FieldDescriptor} field
+ * The as-loaded snapshot dirty tracking compares against, kept compact (since 0.2.0): a json
+ * value is stored as its JSON text and a Date as its epoch milliseconds, so a read costs one
+ * `JSON.stringify` per json value instead of two deep clones, and comparing needs no second
+ * serialization. Every other field type is a primitive and is stored as-is (primitives can't be
+ * mutated in place). A json value JSON can't serialize (a cycle, a BigInt) is kept by reference
+ * and compared with ===.
  */
-function cloneFieldValue(value, field) {
-  if (value === null || value === undefined) return value;
-  if ((field.type === "date" || field.type === "datetime") && value instanceof Date) {
-    return new Date(value.getTime());
+class ByReference {
+  constructor(value) {
+    this.value = value;
   }
+}
+const isDateField = (field) => field.type === "date" || field.type === "datetime";
+
+/** @returns {unknown} the snapshot form of `value` */
+export function toSnapshot(value, field) {
+  if (value === null || value === undefined) return value;
+  if (value instanceof Date && isDateField(field)) return value.getTime();
   if (field.type === "json") {
     try {
-      return JSON.parse(JSON.stringify(value));
+      return JSON.stringify(value);
     } catch {
-      return value;
+      return new ByReference(value);
     }
   }
   return value;
 }
 
+/** The snapshot value as a field value again: a fresh Date / parsed json. */
+function fromSnapshot(stored, field) {
+  if (stored === null || stored === undefined) return stored;
+  if (stored instanceof ByReference) return stored.value;
+  if (field.type === "datetime" && typeof stored === "number") return new Date(stored);
+  if (field.type === "date" && typeof stored === "number") return new Date(stored);
+  if (field.type === "json" && typeof stored === "string") return JSON.parse(stored);
+  return stored;
+}
+
+function equalsSnapshot(value, stored, field) {
+  if (stored instanceof ByReference) return value === stored.value;
+  if (value === null || value === undefined || stored === null || stored === undefined) return value === stored;
+  if (isDateField(field) && (value instanceof Date || typeof stored === "number")) {
+    return (value instanceof Date ? value.getTime() : value) === stored;
+  }
+  if (field.type === "json") {
+    try {
+      return JSON.stringify(value) === stored;
+    } catch {
+      return false;
+    }
+  }
+  return value === stored;
+}
+
 /**
- * Wraps a plain record (as returned by Repository) into a tracked
- * entity: same enumerable field properties, plus a hidden snapshot of
- * the values as-loaded and non-enumerable save()/delete() methods
- * that call whatever `handlers.save`/`handlers.delete` functions the
- * caller supplies.
+ * The entity's as-loaded values as a plain object (fresh Dates and json values), e.g. a hook's
+ * `ctx.original`. `entity[ENTITY_META].original` returns the same: a copy, so writing to it
+ * changes nothing (use markClean()).
+ */
+export function originalValues(entity) {
+  const { snapshot, model } = entity[ENTITY_META];
+  const out = {};
+  for (const name of Object.keys(snapshot)) out[name] = fromSnapshot(snapshot[name], model.fields[name]);
+  return out;
+}
+
+/** One as-loaded value (e.g. the primary key a save/delete targets). */
+export function originalValue(entity, fieldName) {
+  const { snapshot, model } = entity[ENTITY_META];
+  return fromSnapshot(snapshot[fieldName], model.fields[fieldName]);
+}
+
+/** Whether `fieldName` still holds its as-loaded (last saved) value. */
+export function isFieldClean(entity, fieldName) {
+  const { snapshot, model } = entity[ENTITY_META];
+  return equalsSnapshot(entity[fieldName], snapshot[fieldName], model.fields[fieldName]);
+}
+
+/**
+ * Undoes, in memory, a save() whose transaction rolled back (since 0.2.0): each saved field goes
+ * back to `before` - its value in the database again - both as the document's value and as its
+ * snapshot. A field the caller changed again after that save keeps the newer value, and stays
+ * dirty against `before`, so the next save() writes it.
  *
- * Deliberately decoupled from any particular coordinator object
- * (originally this took a `UnitOfWork` instance directly and called
- * `unitOfWork.saveEntity(entity, ...)`) - `handlers` just needs
- * `save(entity, options)` and `delete(entity, options)` functions,
- * which lets a document be fully self-contained: it can carry
- * everything it needs to save/delete itself without requiring an
- * external identity-map-holding object to mediate. `UnitOfWork` still
- * supplies handlers bound to itself (for identity-mapped, per-
- * transaction use), but the global Mongoose-style `createModel()` API
- * supplies handlers with no external coordinator at all - just a
- * shared connection and hook registry captured in a closure.
+ * @param {Record<string, unknown>} entity
+ * @param {Record<string, unknown>} before - field name -> value before the save
+ */
+export function revertSave(entity, before) {
+  for (const [fieldName, value] of Object.entries(before)) {
+    if (isFieldClean(entity, fieldName)) entity[fieldName] = value;
+    markClean(entity, fieldName, value);
+  }
+}
+
+/** Marks a document whose INSERT was rolled back: it has no row, and save() says why. */
+export function markCreateRolledBack(entity) {
+  if (entity?.[ENTITY_META]) entity[ENTITY_META].createRolledBack = true;
+}
+
+/** Records `value` as the stored value of `fieldName`: the field is clean again. */
+export function markClean(entity, fieldName, value) {
+  const { snapshot, model } = entity[ENTITY_META];
+  snapshot[fieldName] = toSnapshot(value, model.fields[fieldName]);
+}
+
+class EntityMeta {
+  constructor(snapshot, model, modelName) {
+    this.snapshot = snapshot;
+    this.model = model;
+    this.modelName = modelName;
+  }
+  /** A copy of the as-loaded values (see originalValues()). */
+  get original() {
+    const out = {};
+    for (const name of Object.keys(this.snapshot)) out[name] = fromSnapshot(this.snapshot[name], this.model.fields[name]);
+    return out;
+  }
+}
+
+/**
+ * Turns a plain record into a tracked entity: same enumerable field properties, plus a hidden
+ * snapshot of the values as loaded and non-enumerable save()/delete() methods that call whatever
+ * `handlers.save`/`handlers.delete` functions the caller supplies.
  *
- * The entity's live values and its `original` snapshot are built as
- * two SEPARATE clones for mutable field types (see cloneFieldValue) -
- * critical for correctness: without this, `entity.dueDate` and
- * `original.dueDate` would be the same Date object, and mutating one
- * in place would silently mutate the other too, making every
- * in-place edit invisible to diffEntity(). A dedicated test
- * (`flags a date field as dirty when mutated in place`) caught this
- * exact bug during development.
+ * The record itself becomes the entity (since 0.2.0; before, its values were copied onto a new
+ * object): every record handed in here is a fresh fromRow() result nothing else holds, and its
+ * computed getters already read the record itself. What makes in-place edits visible
+ * (`entity.dueDate.setDate(...)`, `entity.meta.tags.push(...)`) is the snapshot: it's taken by
+ * value (see toSnapshot), never shares an object with the live record.
  *
- * @param {Record<string, unknown>} record
+ * Decoupled from any particular coordinator: `handlers` just needs `save(entity, options)` and
+ * `delete(entity, options)`. UnitOfWork supplies handlers bound to itself, the global API ones
+ * closing over the connection and hook registry.
+ *
+ * @param {Record<string, unknown>} record - a fresh fromRow() result; becomes the entity
  * @param {import('../models/define-model.js').ModelDescriptor} model
  * @param {string} modelName
  * @param {{ save: (entity: object, options?: object) => Promise<unknown>, delete: (entity: object, options?: object) => Promise<unknown> }} handlers
  */
 export function createEntity(record, model, modelName, handlers) {
-  const entity = {};
-  const original = {};
-
-  for (const [fieldName, field] of Object.entries(model.fields)) {
-    if (!(fieldName in record)) continue;
-    entity[fieldName] = cloneFieldValue(record[fieldName], field);
-    original[fieldName] = cloneFieldValue(record[fieldName], field);
+  const entity = record;
+  const snapshot = {};
+  for (const fieldName in model.fields) {
+    if (fieldName in record) snapshot[fieldName] = toSnapshot(record[fieldName], model.fields[fieldName]);
   }
-
-  // Eager-loaded relation values (attached by Repository's `with`
-  // option) aren't persisted columns and are never part of dirty
-  // tracking, but still need to be visible on the entity - copied
-  // as-is (no cloning needed since diffEntity() never inspects them,
-  // only model.fields keys). A real regression during development:
-  // the loop above alone (added to fix the Date/JSON in-place-
-  // mutation bug) silently dropped eager-loaded relations entirely,
-  // since it only ever considered model.fields - caught while
-  // building an example combining UnitOfWork with `with` for the
-  // first time, which no earlier test happened to do.
-  for (const relationName of Object.keys(model.relations ?? {})) {
-    if (relationName in record) {
-      entity[relationName] = record[relationName];
-    }
-  }
-
-  // Computed fields read the ENTITY (not the record it was built from), so
-  // `entity.firstName = "x"` is reflected by `entity.fullName` immediately.
-  // Not part of `original`, so they never appear in dirty tracking.
-  // A record read with `select` only carries the computed fields that were asked for (and
-  // could be computed from what was loaded) - define just those; see PARTIAL in row-mapping.js.
-  defineComputedGetters(entity, model, record[PARTIAL]?.computed);
-
-  Object.defineProperty(entity, ENTITY_META, {
-    value: { original, model, modelName },
-    enumerable: false,
-    writable: true,
-    configurable: false,
+  Object.defineProperties(entity, {
+    [ENTITY_META]: { value: new EntityMeta(snapshot, model, modelName), enumerable: false, writable: true, configurable: false },
+    save: { value: (options) => handlers.save(entity, options), enumerable: false },
+    delete: { value: (options) => handlers.delete(entity, options), enumerable: false },
   });
-
-  Object.defineProperty(entity, "save", {
-    value: function save(options) {
-      return handlers.save(entity, options);
-    },
-    enumerable: false,
-  });
-
-  Object.defineProperty(entity, "delete", {
-    value: function del(options) {
-      return handlers.delete(entity, options);
-    },
-    enumerable: false,
-  });
-
   return entity;
-}
-
-/**
- * True if two field values should be considered equal for dirty-
- * tracking purposes.
- *
- * Primitive field types (char, text, integer, float, boolean, enum)
- * use `===`, which already *is* value equality for them.
- *
- * `date`/`datetime` and `json` are handled differently, and
- * deliberately do NOT take a `===` reference-equality shortcut first:
- * doing so would defeat the entire point of comparing by value, since
- * in-place mutation (`entity.dueDate.setDate(...)`,
- * `entity.metadata.tags.push(...)`) leaves the object reference
- * unchanged - `entity[field] === original[field]` stays `true` even
- * though the value's actual content changed. Comparing by moment
- * (`getTime()`) or serialized content (`JSON.stringify`) instead
- * catches that case correctly.
- *
- * @param {unknown} a
- * @param {unknown} b
- * @param {import('../fields/define-field.js').FieldDescriptor} field
- */
-function valuesEqual(a, b, field) {
-  if (field.type === "date" || field.type === "datetime") {
-    const aTime = a instanceof Date ? a.getTime() : a;
-    const bTime = b instanceof Date ? b.getTime() : b;
-    return aTime === bTime;
-  }
-  if (field.type === "json") {
-    try {
-      return JSON.stringify(a) === JSON.stringify(b);
-    } catch {
-      return a === b;
-    }
-  }
-  return a === b;
 }
 
 /**
@@ -177,10 +176,10 @@ function valuesEqual(a, b, field) {
  * @returns {Record<string, unknown>}
  */
 export function diffEntity(entity, model) {
-  const { original } = entity[ENTITY_META];
+  const { snapshot } = entity[ENTITY_META];
   const dirty = {};
-  for (const [fieldName, field] of Object.entries(model.fields)) {
-    if (!valuesEqual(entity[fieldName], original[fieldName], field)) {
+  for (const fieldName in model.fields) {
+    if (!equalsSnapshot(entity[fieldName], snapshot[fieldName], model.fields[fieldName])) {
       dirty[fieldName] = entity[fieldName];
     }
   }
@@ -208,12 +207,13 @@ export function diffEntity(entity, model) {
  * @returns {Record<string, unknown>} the same entity
  */
 export function mergeRecordIntoEntity(entity, record, model) {
-  const { original } = entity[ENTITY_META];
+  const { snapshot } = entity[ENTITY_META];
+  const original = snapshot;
 
   for (const [fieldName, field] of Object.entries(model.fields)) {
-    if (fieldName in record && !(fieldName in original)) {
-      entity[fieldName] = cloneFieldValue(record[fieldName], field);
-      original[fieldName] = cloneFieldValue(record[fieldName], field);
+    if (fieldName in record && !(fieldName in snapshot)) {
+      entity[fieldName] = record[fieldName];
+      snapshot[fieldName] = toSnapshot(record[fieldName], field);
     }
   }
 

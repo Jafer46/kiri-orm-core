@@ -1,4 +1,3 @@
-import { castValue } from "../fields/cast-value.js";
 import { defaultFieldTypeRegistry } from "../fields/default-registry.js";
 import { defineComputedGetters } from "../fields/computed-access.js";
 
@@ -42,17 +41,19 @@ export const PARTIAL = Symbol("partialRecord");
  */
 export function fromRow(model, row, fieldTypeRegistry = defaultFieldTypeRegistry, options = {}) {
   const record = {};
+  const plan = readPlan(model, fieldTypeRegistry);
+  const parseJsonText = !options.jsonParsed;
+  const dialect = options.dialect;
 
-  for (const [fieldName, field] of Object.entries(model.fields)) {
-    const columnName = model.columns[fieldName];
+  for (let i = 0; i < plan.length; i++) {
+    const { fieldName, columnName, field, typeDef, isJson } = plan[i];
     if (!(columnName in row)) continue;
 
     let value = row[columnName];
     if (value !== null && value !== undefined) {
-      if (field.type === "json" && typeof value === "string" && !options.jsonParsed) {
-        value = JSON.parse(value);
-      }
-      value = castValue(field, value, fieldTypeRegistry);
+      if (isJson && parseJsonText && typeof value === "string") value = JSON.parse(value);
+      if (dialect && typeDef.fromStorage) value = typeDef.fromStorage(field, value, dialect);
+      if (value !== null && value !== undefined) value = typeDef.cast(field, value);
     }
     record[fieldName] = value;
   }
@@ -81,4 +82,28 @@ export function toRow(model, fieldValues) {
     row[columnName] = value;
   }
   return row;
+}
+
+/**
+ * Per model and field-type registry, what fromRow() needs for each field - resolved once instead
+ * of on every value of every row (since 0.2.0). Models and registries are immutable once in use;
+ * a model redefined (extendModel) is a new descriptor object and gets its own plan.
+ */
+const readPlans = new WeakMap();
+function readPlan(model, fieldTypeRegistry) {
+  let byRegistry = readPlans.get(model);
+  if (!byRegistry) readPlans.set(model, (byRegistry = new WeakMap()));
+  let plan = byRegistry.get(fieldTypeRegistry);
+  if (!plan || plan.version !== fieldTypeRegistry.version) {
+    plan = Object.entries(model.fields).map(([fieldName, field]) => ({
+      fieldName,
+      columnName: model.columns[fieldName],
+      field,
+      typeDef: fieldTypeRegistry.get(field.type),
+      isJson: field.type === "json",
+    }));
+    plan.version = fieldTypeRegistry.version;
+    byRegistry.set(fieldTypeRegistry, plan);
+  }
+  return plan;
 }

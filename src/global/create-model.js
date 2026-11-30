@@ -4,6 +4,7 @@ import {
   diffEntity,
   mergeRecordIntoEntity,
   ENTITY_META,
+  originalValue,
 } from "../uow/entity.js";
 import { withPrimaryKey } from "../crud/select.js";
 import { paginateWith } from "../crud/paginate.js";
@@ -14,6 +15,7 @@ import {
   detachRelation,
 } from "../relations/attach-detach.js";
 import { createRecords } from "../crud/create-many.js";
+import { upsertRecords } from "../crud/upsert.js";
 import { assertPrimaryKeyUntouched } from "../crud/prepare-write.js";
 import { defaultFieldTypeRegistry } from "../fields/default-registry.js";
 import { getConnection } from "./connect.js";
@@ -21,6 +23,8 @@ import { state } from "./state.js";
 import { currentIdentityMap } from "./identity-scope.js";
 import { primaryKeyOf } from "../models/primary-key.js";
 import { SaveDeletedError } from "./errors.js";
+import { resolveDb } from "../transaction/context.js";
+import { saveEntityLifecycle, deleteEntityLifecycle } from "../uow/lifecycle.js";
 
 const assertKnownHooks = (name, hooks) => {
   for (const hookName of Object.keys(hooks)) {
@@ -104,11 +108,11 @@ function addMixinHooks(mixinName, hooks) {
  * @returns {Model}
  */
 export function extendModel(name, extension = {}) {
-  const { fields, relations, mixins, hooks, origin } = extension;
+  const { fields, relations, mixins, hooks, origin, constraints } = extension;
   const targetIsMixin = state.registry.isAbstract(name);
   if (hooks && !targetIsMixin) assertKnownHooks(name, hooks); // before anything is registered
   state.registry.define(
-    { extend: name, fields, relations, mixins },
+    { extend: name, fields, relations, mixins, constraints },
     { origin },
   );
   if (targetIsMixin) addMixinHooks(name, hooks);
@@ -147,9 +151,9 @@ export function extendModel(name, extension = {}) {
  * @param {string} [definition.origin]
  */
 export function defineMixin(name, definition) {
-  const { fields, relations, mixins, hooks, origin } = definition;
+  const { fields, relations, mixins, hooks, origin, constraints, primaryKey } = definition;
   state.registry.define(
-    { name, abstract: true, fields, relations, mixins },
+    { name, abstract: true, fields, relations, mixins, constraints, primaryKey },
     { origin },
   );
   addMixinHooks(name, hooks);
@@ -215,11 +219,11 @@ export function defineMixin(name, definition) {
  * @returns {Model}
  */
 export function createModel(name, schema) {
-  const { fields, relations, hooks, table, mixins, origin } = schema;
+  const { fields, relations, hooks, table, mixins, origin, constraints, primaryKey } = schema;
   // Returns null (rather than throwing) if `mixins` names a model that doesn't exist yet: the
   // model then simply waits for it. Either way the Model below works once everything is defined.
   const descriptorNow = state.registry.define(
-    { name, table, fields, relations, mixins },
+    { name, table, fields, relations, mixins, constraints, primaryKey },
     { origin },
   );
 
@@ -302,7 +306,7 @@ function getOrCreateModelHandle(name) {
   // models; each one is wrapped by its own model's wrapper.
   function createRuntime(options) {
     return {
-      db: options.trx ?? getConnection(),
+      db: resolveDb(getConnection(), options.trx),
       modelRegistry: state.registry,
       fieldTypeRegistry: defaultFieldTypeRegistry,
       hooks: state.hooks,
@@ -311,58 +315,31 @@ function getOrCreateModelHandle(name) {
     };
   }
 
+  // Both shared with UnitOfWork (uow/lifecycle.js): hooks + the write as one atomic unit.
   async function saveDocument(entity, options = {}) {
-    const dirty = diffEntity(entity, descriptor());
-    if (Object.keys(dirty).length === 0) return entity;
-
-    const original = entity[ENTITY_META].original;
-    const originalSnapshot = { ...original };
-
-    try {
-      assertPrimaryKeyUntouched(descriptor(), dirty); // before any hook sees an id change
-      await state.hooks.run(
-        name,
-        "beforeUpdate",
-        entity,
-        dirty,
-        originalSnapshot,
-      );
-      await state.hooks.run(
-        name,
-        "beforeSave",
-        entity,
-        dirty,
-        originalSnapshot,
-      );
-      const result = await repo().update(
-        { [primaryKeyOf(descriptor())]: original[primaryKeyOf(descriptor())] },
-        dirty,
-        options,
-      );
-      if (!result)
-        throw new SaveDeletedError("save() did not affect any rows.");
-    } catch (err) {
-      for (const key of Object.keys(dirty)) entity[key] = original[key];
-      throw err;
-    }
-
-    for (const [key, value] of Object.entries(dirty)) {
-      entity[key] = value;
-      original[key] = value;
-    }
-
-    await state.hooks.run(name, "afterUpdate", entity, dirty, originalSnapshot);
-    await state.hooks.run(name, "afterSave", entity, dirty, originalSnapshot);
-    return entity;
+    const key = primaryKeyOf(descriptor());
+    const id = originalValue(entity, key);
+    return saveEntityLifecycle({
+      entity,
+      model: descriptor(),
+      modelName: name,
+      hooks: state.hooks,
+      db: resolveDb(getConnection(), options.trx),
+      write: (conn, changes) => repo().update({ [key]: id }, changes, { ...options, trx: conn.isTransaction ? conn : options.trx }),
+    });
   }
 
   async function deleteDocument(entity, options = {}) {
-    const original = entity[ENTITY_META].original;
-    await state.hooks.run(name, "beforeDelete", entity);
     const key = primaryKeyOf(descriptor());
-    await repo().delete({ [key]: original[key] }, options);
-    currentIdentityMap()?.delete(identityKey(original[key]));
-    await state.hooks.run(name, "afterDelete", entity);
+    const id = originalValue(entity, key);
+    await deleteEntityLifecycle({
+      entity,
+      modelName: name,
+      hooks: state.hooks,
+      db: resolveDb(getConnection(), options.trx),
+      write: (conn) => repo().delete({ [key]: id }, { ...options, trx: conn.isTransaction ? conn : options.trx }),
+    });
+    currentIdentityMap()?.delete(identityKey(id));
     return true;
   }
 
@@ -408,6 +385,31 @@ function getOrCreateModelHandle(name) {
         dataList,
         options,
       );
+    },
+
+    /**
+     * Inserts the document, or updates the row with the same `conflict` key - one atomic
+     * statement (since 0.2.0). `conflict` must be a unique key; `update` picks the fields
+     * overwritten on an existing row (default: those passed; `false` = insert if missing).
+     *
+     *   await User.upsert({ email, name }, { conflict: ["email"] });
+     *
+     * @param {Record<string, unknown>} data
+     * @param {{ conflict: string[]|string, update?: string[]|false, trx?: import('knex').Knex.Transaction }} options
+     */
+    async upsert(data, options = {}) {
+      const [document] = await upsertRecords(createRuntime(options), descriptor(), [data], { ...options, labels: [""] });
+      return document;
+    },
+
+    /**
+     * upsert() for many rows: one INSERT ... ON CONFLICT per chunk, all-or-nothing.
+     *
+     * @param {Record<string, unknown>[]} dataList
+     * @param {{ conflict: string[]|string, update?: string[]|false, trx?: import('knex').Knex.Transaction, chunkSize?: number }} options
+     */
+    async upsertMany(dataList, options = {}) {
+      return upsertRecords(createRuntime(options), descriptor(), dataList, options);
     },
 
     /**
@@ -511,7 +513,7 @@ function getOrCreateModelHandle(name) {
 
     /** @param {{ trx?: import('knex').Knex.Transaction }} [options] */
     async attach(source, relationName, targetIds, options = {}) {
-      const db = options.trx ?? getConnection();
+      const db = resolveDb(getConnection(), options.trx);
       return attachRelation(
         db,
         descriptor(),
@@ -530,13 +532,13 @@ function getOrCreateModelHandle(name) {
      * @param {{ trx?: import('knex').Knex.Transaction }} [options]
      */
     async attachMany(relationName, links, options = {}) {
-      const db = options.trx ?? getConnection();
+      const db = resolveDb(getConnection(), options.trx);
       return attachManyRelation(db, descriptor(), name, relationName, links);
     },
 
     /** @param {{ trx?: import('knex').Knex.Transaction }} [options] */
     async detach(source, relationName, targetIds, options = {}) {
-      const db = options.trx ?? getConnection();
+      const db = resolveDb(getConnection(), options.trx);
       return detachRelation(
         db,
         descriptor(),

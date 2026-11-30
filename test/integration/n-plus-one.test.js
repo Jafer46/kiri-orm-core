@@ -48,7 +48,7 @@ describe.each(MATRIX)("N+1 detector - $name", ({ surface, run }) => {
         });
         expect(findings).toHaveLength(1);
         expect(findings[0]).toMatchObject({ statement: "select", count: 8 });
-        expect(findings[0].shape).toMatch(/^select \* from [`"]post[`"] where [`"]id[`"] = \? limit \?$/);
+        expect(findings[0].shape).toMatch(/^select (\*|[`"]id[`"], .*) from [`"]post[`"] where [`"]id[`"] = \? limit \?$/);
       }));
 
     it("a load() per record - the pattern loadMany() replaces", () =>
@@ -59,7 +59,7 @@ describe.each(MATRIX)("N+1 detector - $name", ({ surface, run }) => {
         });
         expect(findings).toHaveLength(1);
         expect(findings[0].count).toBe(8);
-        expect(findings[0].shape).toMatch(/from [`"]author[`"] where [`"]id[`"] in \(\?\)/);
+        expect(findings[0].shape).toMatch(/from [`"]author[`"] where [`"]id[`"] (in \(\?\)|= any\(\?\))/); // Postgres binds an `in` list as one array
       }));
 
     it("parallel queries count too (Promise.all of one statement per id)", () =>

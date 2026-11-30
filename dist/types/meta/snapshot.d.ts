@@ -2,6 +2,16 @@ export type ModelMetaSnapshot = {
     table_name: string;
     removed: boolean;
     /**
+     * - since 0.2.0;
+     * absent in migrations generated before, which then leave the stored value alone
+     */
+    constraints?: Array<{
+        kind: string;
+        name: string;
+        fields: string[];
+        columns: string[];
+    }>;
+    /**
      * - ordered by name
      */
     fields: Array<{

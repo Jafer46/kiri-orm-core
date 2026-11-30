@@ -41,6 +41,7 @@ export type FieldTypeDefinition = {
  */
 export declare class FieldTypeRegistry {
     #private;
+    version: any;
     /**
      * @param {FieldTypeDefinition} definition
      */

@@ -32,6 +32,13 @@ export const integerType = {
       errors.push(`expected an integer, got ${JSON.stringify(value)}`);
       return errors;
     }
+    // Past 2^53 a JavaScript number can't hold every whole number, so the value written may not be
+    // the one given (since 0.2.0). Note: a Postgres `integer` column holds 32 bits; a larger value
+    // fails there with OutOfRangeError.
+    if (!Number.isSafeInteger(value)) {
+      errors.push(`must be between ${Number.MIN_SAFE_INTEGER} and ${Number.MAX_SAFE_INTEGER} (got ${value})`);
+      return errors;
+    }
     if (field.min !== undefined && value < field.min) {
       errors.push(`must be >= ${field.min} (got ${value})`);
     }

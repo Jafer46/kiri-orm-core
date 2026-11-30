@@ -6,6 +6,8 @@ import { ensurePivotTables } from "../relations/pivot-schema.js";
 import { foreignKeysOf } from "../relations/foreign-keys.js";
 import { addForeignKey, planCreation } from "./foreign-keys.js";
 import { ensureSqliteForeignKeys, listForeignKeys } from "./introspect-foreign-keys.js";
+import { addConstraints } from "../models/constraints.js";
+import { listIndexNames } from "./introspect-indexes.js";
 
 /**
  * @typedef {Object} SyncResult
@@ -56,7 +58,7 @@ export async function sync(db, modelRegistry, options = {}) {
   const columnBuilderRegistry = options.columnBuilderRegistry ?? defaultColumnBuilderRegistry;
 
   /** @type {SyncResult} */
-  const result = { tablesCreated: [], columnsAdded: {}, foreignKeysAdded: [], warnings: [] };
+  const result = { tablesCreated: [], columnsAdded: {}, foreignKeysAdded: [], constraintsAdded: [], warnings: [] };
   const describeKey = (table, fk) => `${table}.${fk.column} -> ${fk.refTable}.${fk.refColumn}`;
 
   if ((await ensureSqliteForeignKeys(db)) === false) {
@@ -82,8 +84,10 @@ export async function sync(db, modelRegistry, options = {}) {
         buildColumn(table, model.columns[fieldName], field, columnBuilderRegistry);
       }
       for (const fk of inline) addForeignKey(table, fk);
+      addConstraints(table, model.constraints);
     });
     for (const fk of inline) result.foreignKeysAdded.push(describeKey(model.tableName, fk));
+    for (const c of [...model.constraints.unique, ...model.constraints.index]) result.constraintsAdded.push(c.name);
   }
   // A cycle (a -> b -> a) can't be satisfied inside the CREATE TABLEs: add those keys now.
   for (const { model, fk } of plan.deferred) {
@@ -112,6 +116,16 @@ export async function sync(db, modelRegistry, options = {}) {
       });
       result.columnsAdded[model.tableName] = [...addedColumns];
       for (const fk of withNewColumn) result.foreignKeysAdded.push(describeKey(model.tableName, fk));
+    }
+
+    // Multi-field constraints (model `constraints`) that the table doesn't have yet, by name.
+    // A unique one fails here if existing rows already break it - fix the data, then sync again.
+    const indexNames = await listIndexNames(db, model.tableName);
+    const missingConstraints = indexNames && [...model.constraints.unique, ...model.constraints.index].filter((c) => !indexNames.has(c.name));
+    if (missingConstraints?.length) {
+      const names = new Set(missingConstraints.map((c) => c.name));
+      await db.schema.alterTable(model.tableName, (table) => addConstraints(table, model.constraints, names));
+      result.constraintsAdded.push(...names);
     }
 
     const present = await listForeignKeys(db, model.tableName);

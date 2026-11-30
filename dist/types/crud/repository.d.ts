@@ -49,9 +49,11 @@ export declare class Repository {
      * @returns {Promise<Record<string, unknown>>}
      * @throws {ValidationError}
      */
-    create(data: Record<string, unknown>, options?: {
-        trx?: import('knex').Knex.Transaction;
-    }): Promise<Record<string, unknown>>;
+    /** Insert, or update the row with the same `conflict` key - see upsertRecords(). Since 0.2.0. */
+    upsert(data: any, options?: {}): Promise<any>;
+    /** Many upserts, one statement per chunk - see upsertRecords(). Since 0.2.0. */
+    upsertMany(dataList: any, options?: {}): Promise<any>;
+    create(data: any, options?: {}): Promise<object>;
     /**
      * Creates many records at once, with a query count that does not
      * grow with the number of records: one multi-row INSERT per chunk

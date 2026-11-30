@@ -1,6 +1,7 @@
 import { parseDomain } from "../domain/parse.js";
 import { castValue } from "../fields/cast-value.js";
 import { ValidationError } from "./errors.js";
+import { toStorage } from "../fields/storage.js";
 
 /**
  * WHERE vs HAVING.
@@ -129,10 +130,15 @@ export function compileHaving(model, plan, ast, expressionFor, fieldTypeRegistry
 
   // count/sum/avg come out as numbers whatever the column was; min/max keep the column's own type.
   const castFor = (aggregate) => {
-    const field = aggregate.fn === "min" || aggregate.fn === "max" ? aggregate.def : { type: "float" };
+    // A decimal aggregate (min/max/sum, and avg on SQLite where it's over scaled integers) compares
+    // in the column's stored form, so the value goes through the decimal type too.
+    const decimal = aggregate.def?.type === "decimal" && aggregate.fn !== "count" && aggregate.fn !== "countDistinct";
+    const field = aggregate.fn === "min" || aggregate.fn === "max" || decimal ? aggregate.def : { type: "float" };
     return (value, op) => {
       try {
-        return castValue(field, value, fieldTypeRegistry);
+        const cast = castValue(field, value, fieldTypeRegistry);
+        if (decimal && aggregate.fn === "avg") return toStorage({ ...field, scale: field.scale ?? 2 }, cast, fieldTypeRegistry);
+        return decimal || field === aggregate.def ? toStorage(field, cast, fieldTypeRegistry) : cast;
       } catch (error) {
         return fail(`filter on aggregate "${aggregate.alias}" (${op}): ${error.message}`);
       }

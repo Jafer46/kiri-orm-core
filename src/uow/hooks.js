@@ -16,6 +16,7 @@ export const HOOK_NAMES = [
   "afterSave",
   "beforeDelete",
   "afterDelete",
+  "afterCommit",
 ];
 
 /**
@@ -58,6 +59,14 @@ export class HookRegistry {
    * @param {typeof HOOK_NAMES[number]} hookName
    * @param {unknown[]} args
    */
+  /**
+   * Whether any hook is registered for `modelName` (any of `hookNames`, or any at all). A write with
+   * no hooks needs no transaction around it; one with hooks runs them and the write atomically.
+   */
+  has(modelName, hookNames = HOOK_NAMES) {
+    return hookNames.some((hookName) => (this.#hooks.get(`${modelName}:${hookName}`)?.length ?? 0) > 0);
+  }
+
   async run(modelName, hookName, ...args) {
     const fns = this.#hooks.get(`${modelName}:${hookName}`) ?? [];
     for (const fn of fns) {

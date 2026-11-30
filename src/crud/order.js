@@ -54,6 +54,7 @@ export function parseOrderBy(orderBy, fail) {
   for (const item of items) {
     let field;
     let direction = "asc";
+    let nulls;
 
     if (typeof item === "string") {
       field = item;
@@ -62,10 +63,11 @@ export function parseOrderBy(orderBy, fail) {
         direction = "desc";
       }
     } else if (Array.isArray(item)) {
-      [field, direction = "asc"] = item;
+      [field, direction = "asc", nulls] = item;
     } else if (item && typeof item === "object") {
       field = item.field;
       direction = item.direction ?? "asc";
+      nulls = item.nulls;
     } else {
       fail(`orderBy entries must be a field name, [field, direction] or { field, direction } (got ${JSON.stringify(item)})`);
     }
@@ -80,7 +82,15 @@ export function parseOrderBy(orderBy, fail) {
     if (result.some((entry) => entry.field === field)) {
       fail(`orderBy lists "${field}" more than once`);
     }
-    result.push({ field, direction });
+    if (nulls !== undefined && nulls !== "first" && nulls !== "last") {
+      fail(`orderBy nulls must be "first" or "last" (got ${JSON.stringify(nulls)})`);
+    }
+    // NULLs sort where the database puts them unless `nulls` says otherwise: Postgres last
+    // ascending / first descending, SQLite the reverse. A fixed rule would be the non-native one
+    // on one of the two, and that order can't be read from an index: on SQLite a sorted, LIMITed
+    // read of a nullable indexed column became a full sort (63x slower in a load test). So
+    // consistency is opt-in (since 0.2.0): ["dueAt", "asc", "last"].
+    result.push(nulls === undefined ? { field, direction } : { field, direction, nulls });
   }
   return result;
 }
@@ -107,6 +117,22 @@ export function validatePaging(model, { limit, offset }) {
 }
 
 /**
+ * The validated sort keys of a find(), with the primary key appended as the final tie-breaker
+ * whenever the caller orders or skips rows (see applyOrderAndPaging()). Validates limit/offset too.
+ *
+ * @returns {Array<{ field: string, direction: "asc"|"desc", nulls?: "first"|"last" }>}
+ */
+export function resolveOrder(model, { orderBy, limit, offset }) {
+  validatePaging(model, { limit, offset });
+  const order = normalizeOrderBy(model, orderBy);
+  const key = primaryKeyOf(model);
+  if ((order.length > 0 || offset !== undefined) && key !== null && !order.some((entry) => entry.field === key)) {
+    order.push({ field: key, direction: "asc" });
+  }
+  return order;
+}
+
+/**
  * Applies ordering and paging to a Knex query builder.
  *
  * Pages are only stable if the order is total, so whenever the caller
@@ -117,16 +143,40 @@ export function validatePaging(model, { limit, offset }) {
  * @returns {import('knex').Knex.QueryBuilder}
  */
 export function applyOrderAndPaging(query, model, { orderBy, limit, offset }) {
-  validatePaging(model, { limit, offset });
-  const order = normalizeOrderBy(model, orderBy);
-
+  const order = resolveOrder(model, { orderBy, limit, offset });
   const key = primaryKeyOf(model);
-  if ((order.length > 0 || offset !== undefined) && key !== null && !order.some((entry) => entry.field === key)) {
-    order.push({ field: key, direction: "asc" });
-  }
 
-  for (const { field, direction } of order) query = query.orderBy(model.columns[field], direction);
+  // The primary key never holds NULL: no clause for it.
+  for (const { field, direction, nulls } of order) {
+    query = orderWithNulls(query, model.columns[field], direction, nullsClause(query, field === key ? null : model.fields[field], direction, nulls));
+  }
   if (limit !== undefined) query = query.limit(limit);
   if (offset !== undefined && offset > 0) query = query.offset(offset); // OFFSET 0 is a no-op; leave it out
   return query;
+}
+
+/**
+ * The `nulls` argument for Knex's orderBy(), or undefined when the database already sorts NULLs that
+ * way, or the column can't hold any (required fields, primary keys). On SQLite Knex emulates it with
+ * an `(col is null)` sort key, which keeps SQLite from using an index for the ORDER BY - so it is
+ * only added where NULLs can actually appear.
+ */
+export function nullsClause(query, field, direction, nulls) {
+  if (!nulls || !field || field.required || field.primaryKey) return undefined;
+  const client = String(query.client?.config?.client ?? "");
+  const databaseDefault = client.includes("sqlite") ? (direction === "asc" ? "first" : "last") : direction === "asc" ? "last" : "first";
+  return nulls === databaseDefault ? undefined : nulls;
+}
+
+/**
+ * query.orderBy(column, direction) with a NULLS FIRST/LAST rule. Not Knex's own `nulls` argument on
+ * SQLite: there Knex replaces the column's ordering with the `(col is null)` key alone, so rows come
+ * back sorted by nullness only. SQLite gets both keys explicitly; Postgres its native clause.
+ */
+export function orderWithNulls(query, column, direction, nulls) {
+  if (!nulls) return query.orderBy(column, direction);
+  if (String(query.client?.config?.client ?? "").includes("sqlite")) {
+    return query.orderByRaw(`(?? IS NULL) ${nulls === "last" ? "ASC" : "DESC"}`, [column]).orderBy(column, direction);
+  }
+  return query.orderBy(column, direction, nulls);
 }

@@ -79,3 +79,19 @@ export declare function flagRemovedModels(trx: import('knex').Knex, modelRegistr
  * @returns {Promise<string[]>} field names newly flagged as removed
  */
 export declare function flagRemovedFields(trx: import('knex').Knex, modelId: number, currentFieldNames: Set<string>, now: Date): Promise<string[]>;
+/**
+ * A model's multi-field constraints as stored in `_meta_models.constraints` (since 0.2.0):
+ * `[{ kind: "unique"|"index", name, fields, columns }]`, as JSON text.
+ *
+ * @param {import('../models/constraints.js').ModelConstraints|undefined} constraints
+ */
+export declare function serializeConstraints(constraints: import('../models/constraints.js').ModelConstraints | undefined): string;
+/** @returns {Array<{ kind: string, name: string, fields: string[], columns: string[] }>} */
+export declare function constraintList(constraints: any): Array<{
+    kind: string;
+    name: string;
+    fields: string[];
+    columns: string[];
+}>;
+/** The stored constraints of a `_meta_models` row; a row from before 0.2.0 has none. */
+export declare function parseStoredConstraints(value: any): any;

@@ -45,22 +45,36 @@ describe.each(eachIsolatedDialect())("0.1.7 regressions - $name", ({ name: diale
   describe("a query outside the open transaction it runs in", () => {
     const Account = () => createModel("account", { fields: { id: { type: "integer" }, balance: { type: "integer" } } });
 
-    it.runIf(dialect === "sqlite")("fails at once with TransactionDeadlockError instead of hanging for 60 s", () =>
+    // 0.1.7 made these fail at once instead of hanging; since 0.2.0 model calls join the open
+    // transaction themselves, and only raw Knex queries on the connection still hit the guard.
+    it("a model call without { trx } joins the open transaction (0.1.7: TransactionDeadlockError)", () =>
+      run(async (db) => {
+        useGlobal(db);
+        const A = Account();
+        await syncModels();
+        const seen = await transaction(async () => {
+          await A.create({ balance: 1 });
+          return A.count(); // no { trx }: joins, and sees the uncommitted row
+        });
+        expect(seen).toBe(1);
+      }));
+
+    it.runIf(dialect === "sqlite")("a raw Knex query on the connection inside a transaction still fails at once", () =>
       run(async (db) => {
         useGlobal(db);
         const A = Account();
         await syncModels();
         const started = Date.now();
-        const error = await transaction(async (trx) => {
-          await A.create({ balance: 1 }, { trx });
-          return A.count(); // forgot { trx }
+        const error = await transaction(async () => {
+          await A.create({ balance: 1 });
+          return db("account").count("* as c"); // raw, on the connection, not on the transaction
         }).catch((e) => e);
         expect(error).toBeInstanceOf(TransactionDeadlockError);
         expect(Date.now() - started).toBeLessThan(2000);
-        expect(await A.count()).toBe(0); // the transaction rolled back
+        expect(await A.count()).toBe(0);
       }));
 
-    it.runIf(dialect === "sqlite")("a hook that queries during a nested create fails at once too", () =>
+    it("a hook that queries during a nested create joins the create's transaction (0.1.7: TransactionDeadlockError)", () =>
       run(async (db) => {
         useGlobal(db);
         const Audit = createModel("audit", { fields: { id: { type: "integer" }, msg: { type: "char" } } });
@@ -74,9 +88,8 @@ describe.each(eachIsolatedDialect())("0.1.7 regressions - $name", ({ name: diale
           hooks: { beforeCreate: async () => void (await Audit.create({ msg: "item" })) },
         });
         await syncModels();
-        const error = await Order.create({ items: [Command.create({})] }).catch((e) => e);
-        expect(error).toBeInstanceOf(TransactionDeadlockError);
-        expect(await Order.count()).toBe(0);
+        await Order.create({ items: [Command.create({})] });
+        expect([await Order.count(), await Audit.count()]).toEqual([1, 1]);
       }));
 
     it("queries from other requests still wait their turn and succeed", () =>
@@ -99,7 +112,7 @@ describe.each(eachIsolatedDialect())("0.1.7 regressions - $name", ({ name: diale
         else expect([0, 1]).toContain(await fromElsewhere);
       }));
 
-    it("passing { trx } works, and Postgres keeps running non-trx queries on another connection", () =>
+    it("passing { trx } works, and a call without it joins too (0.1.7: on Postgres it ran outside)", () =>
       run(async (db) => {
         useGlobal(db);
         const A = Account();
@@ -110,7 +123,8 @@ describe.each(eachIsolatedDialect())("0.1.7 regressions - $name", ({ name: diale
           const outside = dialect === "postgres" ? await A.count() : null;
           return { inside, outside };
         });
-        expect(seen).toEqual({ inside: 1, outside: dialect === "postgres" ? 0 : null });
+        // Since 0.2.0 the call without { trx } joins too, on both databases.
+        expect(seen).toEqual({ inside: 1, outside: dialect === "postgres" ? 1 : null });
       }));
   });
 

@@ -1,6 +1,9 @@
+import { compileFastInsert, runFast } from "./fast-path.js";
 import { fromRow, toRow } from "./row-mapping.js";
 import { primaryKeyOf } from "../models/primary-key.js";
 import { advanceSequence, isPostgres } from "./sequence.js";
+import { toStorage, dialectOfClient } from "../fields/storage.js";
+import { defaultFieldTypeRegistry } from "../fields/default-registry.js";
 
 /**
  * Per-statement limits, by dialect family.
@@ -146,14 +149,22 @@ export function alignToInput(model, valuesList, records) {
  * @param {import('../models/define-model.js').ModelDescriptor} model
  * @param {Record<string, unknown>} values
  */
-export function serializeJsonFields(model, values) {
+export function serializeJsonFields(model, values, fieldTypeRegistry = defaultFieldTypeRegistry) {
   let serialized = null;
   for (const [fieldName, field] of Object.entries(model.fields)) {
-    if (field.type !== "json") continue;
     const value = values[fieldName];
     if (value === null || value === undefined) continue;
-    serialized ??= { ...values };
-    serialized[fieldName] = JSON.stringify(value);
+    if (field.type === "json") {
+      serialized ??= { ...values };
+      serialized[fieldName] = JSON.stringify(value);
+      continue;
+    }
+    // Since 0.2.0: a type whose stored form differs per database (decimal) - see fields/storage.js.
+    const stored = toStorage(field, value, fieldTypeRegistry);
+    if (stored !== value) {
+      serialized ??= { ...values };
+      serialized[fieldName] = stored;
+    }
   }
   return serialized ?? values;
 }
@@ -188,6 +199,13 @@ async function insertDefaultRows(db, table, count) {
   return returned;
 }
 
+/** One INSERT ... RETURNING: written directly when it can be (crud/fast-path.js), else by Knex. */
+async function insertRows(db, model, rows) {
+  const fast = compileFastInsert(db, model, rows);
+  const returned = fast ? await runFast(db, fast) : undefined;
+  return returned ?? db(model.tableName).insert(rows).returning("*");
+}
+
 export async function insertRecords(
   db,
   model,
@@ -205,13 +223,13 @@ export async function insertRecords(
 
   for (const chunk of chunkArray(valuesList, size)) {
     const rows = chunk.map((values) =>
-      toRow(model, serializeJsonFields(model, values)),
+      toRow(model, serializeJsonFields(model, values, fieldTypeRegistry)),
     );
     const returned = rows.every(hasNoValues)
       ? await insertDefaultRows(db, model.tableName, rows.length)
-      : await db(model.tableName).insert(rows).returning("*");
+      : await insertRows(db, model, rows);
     const records = returned.map((row) =>
-      fromRow(model, row, fieldTypeRegistry, { jsonParsed: isPostgres(db) }),
+      fromRow(model, row, fieldTypeRegistry, { jsonParsed: isPostgres(db), dialect: dialectOfClient(db.client) }),
     );
     results.push(...alignToInput(model, chunk, records));
   }

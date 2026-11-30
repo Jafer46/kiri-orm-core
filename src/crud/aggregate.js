@@ -4,6 +4,7 @@ import { dateBucketSql, parseBucket } from "../dialect/date-bucket.js";
 import { planAggregate } from "./aggregate-spec.js";
 import { compileHaving, filterToAst, mentionsResultColumn, splitFilter } from "./aggregate-filter.js";
 import { resolveWhere } from "./resolve-where.js";
+import { fromStorage, dialectOfClient } from "../fields/storage.js";
 
 /**
  * Builds and runs one aggregate query: groups rows, computes count/sum/avg/min/max, filters
@@ -224,7 +225,7 @@ function buildSubtotalQuery(db, { many, components }) {
 export async function runAggregate(ctx) {
   const { query, plan } = buildAggregateQuery(ctx);
   const rows = await query;
-  return rows.map((row) => mapRow(plan, row, ctx.fieldTypeRegistry));
+  return rows.map((row) => mapRow(plan, row, ctx.fieldTypeRegistry, dialectOfClient(ctx.db.client)));
 }
 
 /**
@@ -247,12 +248,15 @@ const toNumber = (value) => (value === null || value === undefined ? null : Numb
  * as the column's own type (a Date for a date field). Group keys are cast like any stored value.
  * Numbers are JS doubles: a count or integer sum beyond 2^53 would lose precision.
  */
-function mapRow(plan, row, fieldTypeRegistry) {
+function mapRow(plan, row, fieldTypeRegistry, dialect) {
   const result = {};
+  // A stored value back to the field's own type (decimal: SQLite's scaled integer to "12.50").
+  const asField = (def, value) =>
+    value === null || value === undefined ? null : castValue(def, fromStorage(def, value, dialect, fieldTypeRegistry), fieldTypeRegistry);
   for (const key of plan.keys) {
     const value = row[key.alias];
     if (key.kind === "bucket") result[key.alias] = parseBucket(value);
-    else result[key.alias] = value === null || value === undefined ? null : castValue(key.def, value, fieldTypeRegistry);
+    else result[key.alias] = asField(key.def, value);
   }
   for (const aggregate of plan.aggregates) {
     const value = row[aggregate.alias];
@@ -262,11 +266,18 @@ function mapRow(plan, row, fieldTypeRegistry) {
         result[aggregate.alias] = toNumber(value) ?? 0;
         break;
       case "sum":
+        // A sum of decimals stays an exact decimal string (SQLite sums the scaled integers exactly).
+        result[aggregate.alias] = aggregate.def?.type === "decimal" ? asField(aggregate.def, value) : toNumber(value);
+        break;
       case "avg":
-        result[aggregate.alias] = toNumber(value);
+        // An average is rarely a whole number of cents: always a number (on SQLite, unscaled).
+        result[aggregate.alias] =
+          aggregate.def?.type === "decimal" && dialect === "sqlite" && value !== null && value !== undefined
+            ? Number(value) / 10 ** (aggregate.def.scale ?? 2)
+            : toNumber(value);
         break;
       default: // min, max
-        result[aggregate.alias] = value === null || value === undefined ? null : castValue(aggregate.def, value, fieldTypeRegistry);
+        result[aggregate.alias] = asField(aggregate.def, value);
     }
   }
   return result;

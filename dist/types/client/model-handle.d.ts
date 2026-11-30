@@ -33,7 +33,7 @@ export declare class ModelHandle {
      * @param {Record<string, unknown>} data - field values, plus optional `hasMany` /
      *   `belongsToMany` relation values as `Command.*()` entries or ids
      */
-    create(data: Record<string, unknown>): Promise<Record<string, unknown>>;
+    create(data: Record<string, unknown>): Promise<object>;
     /**
      * Creates many records at once, returning tracked entities in input
      * order. Cost does not grow with the number of records: one
@@ -52,6 +52,9 @@ export declare class ModelHandle {
     createMany(dataList: Record<string, unknown>[], options?: {
         chunkSize?: number;
     }): Promise<Record<string, unknown>[]>;
+    /** Insert, or update the row with the same `conflict` key (since 0.2.0); see the global Model.upsert(). */
+    upsert(data: any, options: any): Promise<any>;
+    upsertMany(dataList: any, options: any): Promise<any>;
     /**
      * Bulk update, bypassing the identity map and per-row hooks - for
      * "update every row matching this filter" operations where there's

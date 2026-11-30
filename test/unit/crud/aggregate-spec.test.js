@@ -180,6 +180,9 @@ describe("parseOrderBy (the shape half of normalizeOrderBy)", () => {
       { field: "a", direction: "asc" }, { field: "b", direction: "desc" }, { field: "c", direction: "desc" },
     ]);
     expect(parseOrderBy(undefined, fail)).toEqual([]);
+    expect(parseOrderBy([["a", "asc", "first"], { field: "b", direction: "desc", nulls: "last" }], fail)).toEqual([
+      { field: "a", direction: "asc", nulls: "first" }, { field: "b", direction: "desc", nulls: "last" },
+    ]);
   });
   it("rejects bad shapes through `fail`", () => {
     expect(() => parseOrderBy([7], fail)).toThrow(/must be a field name/);

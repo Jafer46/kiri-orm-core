@@ -6,6 +6,7 @@ import { ensureMetaTables } from "../meta/schema.js";
 import { listModelsMeta } from "../meta/query.js";
 import { syncMeta } from "../meta/sync-meta.js";
 import { snapshotModelMeta, restoreModelMeta } from "../meta/snapshot.js";
+import { alterColumn } from "../schema/alter-column.js";
 import { buildColumn } from "../schema/build-column.js";
 import { defaultColumnBuilderRegistry } from "../schema/default-column-builders.js";
 import { ensurePivotTables } from "../relations/pivot-schema.js";
@@ -91,7 +92,7 @@ export async function getMigrationStatus(db, dir) {
 }
 
 function helpers(options) {
-  return { buildColumn, columnBuilderRegistry: options.columnBuilderRegistry ?? defaultColumnBuilderRegistry };
+  return { buildColumn, alterColumn, columnBuilderRegistry: options.columnBuilderRegistry ?? defaultColumnBuilderRegistry };
 }
 
 /**

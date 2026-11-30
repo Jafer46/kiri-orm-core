@@ -1,6 +1,7 @@
 import { attachRelation, attachManyRelation, detachRelation } from "../relations/attach-detach.js";
 import { Repository } from "../crud/repository.js";
 import { paginateWith } from "../crud/paginate.js";
+import { resolveDb } from "../transaction/context.js";
 
 /**
  * The object behind `client.models.<modelName>`. Wraps a shared
@@ -30,7 +31,7 @@ export class ModelHandle {
   }
 
   get #repo() {
-    const db = this.unitOfWork.trx ?? this.unitOfWork.db;
+    const db = resolveDb(this.unitOfWork.db, this.unitOfWork.trx);
     return new Repository(db, this.#model, this.unitOfWork.fieldTypeRegistry, this.unitOfWork.modelRegistry);
   }
 
@@ -69,6 +70,15 @@ export class ModelHandle {
    */
   createMany(dataList, options = {}) {
     return this.unitOfWork.createMany(this.modelName, dataList, options);
+  }
+
+  /** Insert, or update the row with the same `conflict` key (since 0.2.0); see the global Model.upsert(). */
+  upsert(data, options) {
+    return this.unitOfWork.upsert(this.modelName, data, options);
+  }
+
+  upsertMany(dataList, options) {
+    return this.unitOfWork.upsertMany(this.modelName, dataList, options);
   }
 
   /**
@@ -176,7 +186,7 @@ export class ModelHandle {
    * @returns {Promise<number>} count of new associations actually inserted
    */
   async attach(source, relationName, targetIds) {
-    const db = this.unitOfWork.trx ?? this.unitOfWork.db;
+    const db = resolveDb(this.unitOfWork.db, this.unitOfWork.trx);
     return attachRelation(db, this.#model, this.modelName, source, relationName, targetIds);
   }
 
@@ -192,7 +202,7 @@ export class ModelHandle {
    * @returns {Promise<number>} count of new associations actually inserted
    */
   async attachMany(relationName, links) {
-    const db = this.unitOfWork.trx ?? this.unitOfWork.db;
+    const db = resolveDb(this.unitOfWork.db, this.unitOfWork.trx);
     return attachManyRelation(db, this.#model, this.modelName, relationName, links);
   }
 
@@ -206,7 +216,7 @@ export class ModelHandle {
    * @returns {Promise<number>} count of associations removed
    */
   async detach(source, relationName, targetIds) {
-    const db = this.unitOfWork.trx ?? this.unitOfWork.db;
+    const db = resolveDb(this.unitOfWork.db, this.unitOfWork.trx);
     return detachRelation(db, this.#model, this.modelName, source, relationName, targetIds);
   }
 }

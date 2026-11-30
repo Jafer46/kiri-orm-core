@@ -31,5 +31,10 @@ export declare class HookRegistry {
      * @param {typeof HOOK_NAMES[number]} hookName
      * @param {unknown[]} args
      */
-    run(modelName: string, hookName: typeof HOOK_NAMES[number], ...args: unknown[]): Promise<void>;
+    /**
+     * Whether any hook is registered for `modelName` (any of `hookNames`, or any at all). A write with
+     * no hooks needs no transaction around it; one with hooks runs them and the write atomically.
+     */
+    has(modelName: any, hookNames?: string[]): boolean;
+    run(modelName: any, hookName: any, ...args: any[]): Promise<void>;
 }

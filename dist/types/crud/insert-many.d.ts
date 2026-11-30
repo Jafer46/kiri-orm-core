@@ -58,5 +58,5 @@ export declare function alignToInput(model: import('../models/define-model.js').
  * @param {import('../models/define-model.js').ModelDescriptor} model
  * @param {Record<string, unknown>} values
  */
-export declare function serializeJsonFields(model: import('../models/define-model.js').ModelDescriptor, values: Record<string, unknown>): Record<string, unknown>;
+export declare function serializeJsonFields(model: import('../models/define-model.js').ModelDescriptor, values: Record<string, unknown>, fieldTypeRegistry?: import("../fields/registry.js").FieldTypeRegistry): Record<string, unknown>;
 export declare function insertRecords(db: any, model: any, valuesList: any, fieldTypeRegistry: any, options?: {}): Promise<Record<string, unknown>[]>;

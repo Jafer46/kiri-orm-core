@@ -63,9 +63,25 @@ export type FieldChangePlan = {
     columnRenames: Object[];
     /**
      * - { fieldName, from, to } - flagged
-     * but never auto-migrated (see generateMigration).
+     * but never auto-migrated (see generateMigration). A decimal's precision or scale counts as
+     * its type ("decimal(12,2)" -> "decimal(12,4)"): on SQLite the stored integers would need rescaling.
      */
     typeChanges: Object[];
+    /**
+     * - { fieldName, column, changes, from, to } (since 0.2.0): the
+     * column options that changed (required, unique, index, default, maxLength, enum values), with
+     * the recorded and current descriptors; applied with alterColumn() (schema/alter-column.js).
+     */
+    optionChanges: Object[];
+    /**
+     * - model constraints (constraints: { unique, index }) not
+     * recorded yet: { kind, name, fields, columns } (since 0.2.0)
+     */
+    addConstraints: Object[];
+    /**
+     * - recorded ones the model no longer declares, same shape
+     */
+    dropConstraints: Object[];
     /**
      * -
      * advisory only, same rationale as possibleModelRenames but at the
@@ -112,7 +128,14 @@ export type FieldChangePlan = {
  *   (e.g. an explicit `column` option was added/changed). Not a
  *   heuristic guess, same reasoning as renameModels above.
  * @property {Object[]} typeChanges - { fieldName, from, to } - flagged
- *   but never auto-migrated (see generateMigration).
+ *   but never auto-migrated (see generateMigration). A decimal's precision or scale counts as
+ *   its type ("decimal(12,2)" -> "decimal(12,4)"): on SQLite the stored integers would need rescaling.
+ * @property {Object[]} optionChanges - { fieldName, column, changes, from, to } (since 0.2.0): the
+ *   column options that changed (required, unique, index, default, maxLength, enum values), with
+ *   the recorded and current descriptors; applied with alterColumn() (schema/alter-column.js).
+ * @property {Object[]} addConstraints - model constraints (constraints: { unique, index }) not
+ *   recorded yet: { kind, name, fields, columns } (since 0.2.0)
+ * @property {Object[]} dropConstraints - recorded ones the model no longer declares, same shape
  * @property {{removed: string[], added: string[]}|null} possibleFieldRenames -
  *   advisory only, same rationale as possibleModelRenames but at the
  *   field level (e.g. `customerId` renamed to `clientId` in code).

@@ -42,6 +42,21 @@ export declare function validatePaging(model: any, { limit, offset }: {
     offset: any;
 }): void;
 /**
+ * The validated sort keys of a find(), with the primary key appended as the final tie-breaker
+ * whenever the caller orders or skips rows (see applyOrderAndPaging()). Validates limit/offset too.
+ *
+ * @returns {Array<{ field: string, direction: "asc"|"desc", nulls?: "first"|"last" }>}
+ */
+export declare function resolveOrder(model: any, { orderBy, limit, offset }: {
+    limit: any;
+    offset: any;
+    orderBy: any;
+}): Array<{
+    field: string;
+    direction: "asc" | "desc";
+    nulls?: "first" | "last";
+}>;
+/**
  * Applies ordering and paging to a Knex query builder.
  *
  * Pages are only stable if the order is total, so whenever the caller
@@ -56,3 +71,16 @@ export declare function applyOrderAndPaging(query: any, model: any, { orderBy, l
     offset: any;
     orderBy: any;
 }): import('knex').Knex.QueryBuilder;
+/**
+ * The `nulls` argument for Knex's orderBy(), or undefined when the database already sorts NULLs that
+ * way, or the column can't hold any (required fields, primary keys). On SQLite Knex emulates it with
+ * an `(col is null)` sort key, which keeps SQLite from using an index for the ORDER BY - so it is
+ * only added where NULLs can actually appear.
+ */
+export declare function nullsClause(query: any, field: any, direction: any, nulls: any): any;
+/**
+ * query.orderBy(column, direction) with a NULLS FIRST/LAST rule. Not Knex's own `nulls` argument on
+ * SQLite: there Knex replaces the column's ordering with the `(col is null)` key alone, so rows come
+ * back sorted by nullness only. SQLite gets both keys explicitly; Postgres its native clause.
+ */
+export declare function orderWithNulls(query: any, column: any, direction: any, nulls: any): any;

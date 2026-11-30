@@ -30,6 +30,11 @@ export function fieldToJsonSchema(field) {
       if (field.max !== undefined) schema.maximum = field.max;
       return schema;
     }
+    case "decimal": {
+      // Exact numbers travel as text ("12.50"), never as a JSON number that would round.
+      const scale = field.scale ?? 2;
+      return { type: "string", pattern: scale > 0 ? `^-?\\d+\\.\\d{${scale}}$` : "^-?\\d+$" };
+    }
     case "boolean":
       return { type: "boolean" };
     case "date":

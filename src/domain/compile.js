@@ -4,6 +4,8 @@ import { parseDomain } from "./parse.js";
 import { DomainValidationError } from "./errors.js";
 import { resolveLocalKey } from "../relations/keys.js";
 import { primaryKeyOf } from "../models/primary-key.js";
+import { toStorage, DialectValue } from "../fields/storage.js";
+import { filterValue } from "../fields/filter-value.js";
 
 const OPERATOR_HANDLERS = {
   "=": (qb, column, value) => (value === null ? qb.whereNull(column) : qb.where(column, "=", value)),
@@ -12,27 +14,44 @@ const OPERATOR_HANDLERS = {
   ">=": (qb, column, value) => qb.where(column, ">=", value),
   "<": (qb, column, value) => qb.where(column, "<", value),
   "<=": (qb, column, value) => qb.where(column, "<=", value),
-  in: (qb, column, value) => qb.whereIn(column, value),
-  "not in": (qb, column, value) => qb.whereNotIn(column, value),
-  like: (qb, column, value) => qb.where(column, "like", value),
-  // Portable case-insensitive match across sqlite and postgres (postgres
-  // has native ILIKE, but LOWER()/LOWER() works identically on both,
-  // so one code path covers both dialects rather than branching).
-  ilike: (qb, column, value) => qb.whereRaw("LOWER(??) LIKE LOWER(?)", [column, value]),
+  // Postgres: one array parameter (since 0.2.0), so a list of any length is one statement and lists
+  // past the 65,535-parameter limit work. Same NULL semantics as IN / NOT IN.
+  in: (qb, column, value) => (isPostgresQuery(qb) ? qb.whereRaw("?? = ANY(?)", [column, asArrayBinding(value)]) : qb.whereIn(column, value)),
+  "not in": (qb, column, value) => (isPostgresQuery(qb) ? qb.whereRaw("?? <> ALL(?)", [column, asArrayBinding(value)]) : qb.whereNotIn(column, value)),
+  // `like` is case-sensitive on both databases since 0.2.0. Postgres' LIKE is; SQLite's ignores
+  // case for A-Z, so there the pattern runs as the equivalent GLOB, which doesn't.
+  like: (qb, column, value) => (isSqliteQuery(qb) ? qb.whereRaw("?? GLOB ?", [column, likeToGlob(value)]) : qb.where(column, "like", value)),
+  // Case-insensitive. Postgres has it built in: ILIKE (since 0.2.0; before, LOWER(col) LIKE LOWER(?),
+  // which lower-cased every row it scanned - about 7x slower on an unindexed search, same results).
+  // SQLite has no ILIKE, and its lower() only folds A-Z, so there both sides are lower-cased with
+  // kiri_lower(), JavaScript's toLowerCase(), registered on connections the ORM creates - "Émile"
+  // matches "émile" on both databases. A SQLite Knex instance you built yourself falls back to LOWER().
+  ilike: (qb, column, value) => {
+    if (!isSqliteQuery(qb)) return qb.whereRaw("?? ILIKE ?", [column, value]);
+    const lower = qb.client?.config?.kiriLower ? "kiri_lower" : "LOWER";
+    return qb.whereRaw(`${lower}(??) LIKE ${lower}(?) ESCAPE '\\'`, [column, value]);
+  },
 };
 
-function castLeafValue(field, fieldName, op, value, fieldTypeRegistry) {
+/**
+ * A leaf's value as bound: cast and in storage form (see filterValue()). `computed` leaves keep the
+ * 0.2.0 conversion: their value goes to the field's search(), not to a column.
+ */
+export function castLeafValue(field, fieldName, op, value, fieldTypeRegistry, { computed = false } = {}) {
+  const convert = computed
+    ? (v) => toStorage(field, castValue(field, v, fieldTypeRegistry), fieldTypeRegistry)
+    : (v) => filterValue(field, op, v, fieldTypeRegistry);
   if (op === "in" || op === "not in") {
     if (!Array.isArray(value)) {
       throw new DomainValidationError(`Operator "${op}" on field "${fieldName}" requires an array value`);
     }
-    return value.map((v) => (v === null ? null : castValue(field, v, fieldTypeRegistry)));
+    return value.map((v) => (v === null ? null : convert(v)));
   }
   if (op === "like" || op === "ilike") {
-    return String(value); // a pattern, not a field value - don't run it through type coercion
+    return likePattern(String(value), fieldName); // a pattern, not a field value - don't run it through type coercion
   }
   if (value === null) return null;
-  return castValue(field, value, fieldTypeRegistry);
+  return convert(value);
 }
 
 /**
@@ -61,7 +80,7 @@ function compileComputedLeaf(node, computed, model, fieldTypeRegistry, modelRegi
     throw new DomainValidationError(`Circular search on computed fields: ${[...expanding, key].join(" -> ")}`);
   }
 
-  const value = castLeafValue(computed, node.field, node.op, node.value, fieldTypeRegistry);
+  const value = castLeafValue(computed, node.field, node.op, node.value, fieldTypeRegistry, { computed: true });
   const domain = computed.search(node.op, value);
   if (!Array.isArray(domain)) {
     throw new DomainValidationError(
@@ -273,4 +292,58 @@ export function compileDomain(model, domain, fieldTypeRegistry = defaultFieldTyp
  */
 export function compileParsedDomain(model, ast, fieldTypeRegistry = defaultFieldTypeRegistry, modelRegistry = undefined) {
   return compileNode(ast, model, fieldTypeRegistry, modelRegistry);
+}
+
+function isPostgresQuery(qb) {
+  return String(qb.client?.config?.client ?? "") === "pg";
+}
+
+/** An `in` list as one bound array, its decimal (DialectValue) items resolved when the query is bound. */
+function asArrayBinding(list) {
+  return list.some((v) => v instanceof DialectValue) ? new DialectValue((dialect) => list.map((v) => (v instanceof DialectValue ? v.resolve(dialect) : v))) : list;
+}
+
+function isSqliteQuery(qb) {
+  return String(qb.client?.config?.client ?? "").includes("sqlite");
+}
+
+/**
+ * A `like` / `ilike` pattern in the one form both databases read the same way (since 0.2.0):
+ * `%` is any run of characters, `_` any one, and a backslash makes the next character literal -
+ * `\\%` is a percent sign, `\\\\` a backslash. That is Postgres' rule (its default LIKE escape);
+ * SQLite gets it through likeToGlob() and an explicit `ESCAPE '\\'`. A backslash before any other
+ * character is dropped (`\\t` means `t` on both), and a pattern ending in a lone backslash is refused.
+ */
+export function likePattern(pattern, fieldName = "") {
+  let out = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i];
+    if (char !== "\\") {
+      out += char;
+      continue;
+    }
+    const next = pattern[++i];
+    if (next === undefined) {
+      throw new DomainValidationError(
+        `like pattern for "${fieldName}" ends with a lone backslash, which escapes nothing. Write "\\\\\\\\" (two backslashes) for a literal backslash.`
+      );
+    }
+    out += next === "%" || next === "_" || next === "\\" ? `\\${next}` : next;
+  }
+  return out;
+}
+
+/** A LIKE pattern (see likePattern()) as the equivalent GLOB pattern, other characters literal. */
+export function likeToGlob(pattern) {
+  let glob = "";
+  const literal = (char) => (char === "*" || char === "?" || char === "[" ? `[${char}]` : char);
+  const chars = [...String(pattern)];
+  for (let i = 0; i < chars.length; i++) {
+    const char = chars[i];
+    if (char === "\\" && i + 1 < chars.length) glob += literal(chars[++i]);
+    else if (char === "%") glob += "*";
+    else if (char === "_") glob += "?";
+    else glob += literal(char);
+  }
+  return glob;
 }

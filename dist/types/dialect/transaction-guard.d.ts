@@ -1,30 +1,31 @@
 /**
- * Thrown when code running inside a transaction issues a query on the connection itself
- * (no `{ trx }`) while that transaction holds SQLite's only pooled connection: the query would
- * wait for a connection the transaction never gives back, until Knex's acquire timeout (60 s).
+ * Thrown when code running inside a transaction issues a raw query on the connection itself while
+ * that transaction holds SQLite's only pooled connection: the query would wait for a connection
+ * the transaction never gives back. Since 0.2.0 model calls join the open transaction on their
+ * own, so this is left for raw Knex queries (`db("table")...` instead of `trx("table")...`).
  */
 export declare class TransactionDeadlockError extends Error {
     constructor(message: any);
 }
 /**
- * Makes a SQLite connection fail fast, instead of hanging, on the one query pattern that can
- * never complete: inside `db.transaction(fn)`, a query that skips the transaction and goes to
- * `db` (or the global connection) - a model call without `{ trx }`, or a hook that queries the
- * database during a nested create. SQLite's pool has a single connection and the transaction
- * holds it, so that query waits forever (until Knex gives up after 60 s, before 0.1.7).
+ * Instruments a connection's Knex client so transactions follow the code that runs in them.
+ * Idempotent; applied by createConnection(), connect() and every Repository.
  *
- * Only that case is refused. A query from *another* request while a transaction runs is not in
- * the transaction's async flow, so it still queues for the connection the normal way. Pools of
- * more than one connection (a custom `pool.max`) are left alone: there the query just runs on
- * another connection.
- *
- * Wraps two methods on this connection's Knex client: `transaction()` (to record, per async
- * flow, which transaction is open - savepoints go through a separate client and are untouched)
- * and `acquireConnection()` (to check that record). Queries made through a transaction never
- * call the second one: they reuse the transaction's connection. Idempotent; no-op for Postgres.
+ * 1. Scoping (both databases, since 0.2.0). Every transaction started with a container runs that
+ *    container inside a scope (transaction/context.js), and so does every savepoint inside it -
+ *    so model calls in it, hooks included, join it without `{ trx }`.
+ * 2. After-commit work (since 0.2.0). When an outermost transaction commits, what was queued with
+ *    afterCommit() runs before `await db.transaction(...)` resumes; on rollback it is dropped.
+ * 3. SQLite deadlock guard (since 0.1.7). Inside a transaction's own async flow, a query that skips
+ *    the transaction and asks the pool for a connection waits forever on SQLite's single
+ *    connection - it fails at once with TransactionDeadlockError instead. A query from another
+ *    request isn't in that flow and still waits its turn. Pools of more than one connection are
+ *    left alone.
  *
  * @template {import('knex').Knex} T
  * @param {T} db
  * @returns {T}
  */
-export declare function guardTransactions<T extends import('knex').Knex>(db: T): T;
+export declare function instrumentConnection<T extends import('knex').Knex>(db: T): T;
+/** @deprecated since 0.2.0 - the 0.1.7 name of instrumentConnection(). */
+export declare const guardTransactions: typeof instrumentConnection;

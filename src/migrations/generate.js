@@ -1,6 +1,9 @@
 import { defaultColumnBuilderRegistry } from "../schema/default-column-builders.js";
 import { buildColumn } from "../schema/build-column.js";
 import { addForeignKey } from "../schema/foreign-keys.js";
+import { alterColumn } from "../schema/alter-column.js";
+import { addConstraint, dropConstraint } from "../models/constraints.js";
+import { constraintList } from "../meta/upsert.js";
 import { planMigrationForeignKeys } from "./foreign-keys-plan.js";
 import { MigrationSafetyError } from "./errors.js";
 import { describePlan } from "./describe.js";
@@ -82,6 +85,7 @@ export function generateMigration(plan, modelRegistry, options = {}) {
           buildColumn(table, model.columns[fieldName], field, columnBuilderRegistry);
         }
         for (const fk of keys.creation.inline.get(model.name)) addForeignKey(table, fk);
+        for (const c of constraintList(model.constraints)) addConstraint(table, c);
       });
     }
     for (const { model, fk } of keys.creation.deferred) {
@@ -90,7 +94,7 @@ export function generateMigration(plan, modelRegistry, options = {}) {
 
     for (const [modelName, changes] of Object.entries(plan.fieldChanges)) {
       const model = modelRegistry.getModel(modelName);
-      await db.schema.alterTable(model.tableName, (table) => {
+      if (hasColumnChanges(changes, keys.added[modelName])) await db.schema.alterTable(model.tableName, (table) => {
         for (const rename of changes.renameFields) {
           table.renameColumn(rename.fromColumn, rename.toColumn);
         }
@@ -105,6 +109,7 @@ export function generateMigration(plan, modelRegistry, options = {}) {
           table.dropColumn(drop.columnName);
         }
       });
+      await applyOptionChanges(db, model.tableName, changes, "up", columnBuilderRegistry);
     }
 
     for (const drop of plan.dropModels) {
@@ -118,12 +123,14 @@ export function generateMigration(plan, modelRegistry, options = {}) {
         for (const [fieldName, field] of Object.entries(drop.fields)) {
           buildColumn(table, drop.columns[fieldName], field, columnBuilderRegistry);
         }
+        for (const c of drop.constraints ?? []) addConstraint(table, c);
       });
     }
 
     for (const [modelName, changes] of Object.entries(plan.fieldChanges).reverse()) {
       const model = modelRegistry.getModel(modelName);
-      await db.schema.alterTable(model.tableName, (table) => {
+      await applyOptionChanges(db, model.tableName, changes, "down", columnBuilderRegistry);
+      if (hasColumnChanges(changes, keys.added[modelName])) await db.schema.alterTable(model.tableName, (table) => {
         for (const drop of changes.dropFields) {
           buildColumn(table, drop.columnName, drop.field, columnBuilderRegistry);
         }
@@ -153,6 +160,35 @@ export function generateMigration(plan, modelRegistry, options = {}) {
   };
 
   return { up, down, summary: describePlan(plan) };
+}
+
+function hasColumnChanges(changes, addedKeys) {
+  return (
+    changes.renameFields.length > 0 ||
+    changes.columnRenames.length > 0 ||
+    changes.addFields.length > 0 ||
+    changes.dropFields.length > 0 ||
+    (addedKeys ?? []).length > 0
+  );
+}
+
+/**
+ * Since 0.2.0: column option changes and model constraints, after the columns themselves exist
+ * (up) / before they're renamed back (down). Constraints that went away are dropped first, so a
+ * column they cover can be rebuilt; new ones are added last, once the columns have their final form.
+ */
+async function applyOptionChanges(db, tableName, changes, direction, columnBuilderRegistry) {
+  const options = changes.optionChanges ?? [];
+  const added = changes.addConstraints ?? [];
+  const dropped = changes.dropConstraints ?? [];
+  const [first, last] = direction === "up" ? [dropped, added] : [added, dropped];
+  if (first.length > 0) await db.schema.alterTable(tableName, (table) => first.forEach((c) => dropConstraint(table, c)));
+  const ordered = direction === "up" ? options : [...options].reverse();
+  for (const change of ordered) {
+    const [from, to] = direction === "up" ? [change.from, change.to] : [change.to, change.from];
+    await alterColumn(db, tableName, change.column, from, to, columnBuilderRegistry);
+  }
+  if (last.length > 0) await db.schema.alterTable(tableName, (table) => last.forEach((c) => addConstraint(table, c)));
 }
 
 function describeDestructive(plan) {

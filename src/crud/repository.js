@@ -3,6 +3,7 @@ import { prepareWrite, assertPrimaryKeyUntouched } from "./prepare-write.js";
 import { resolveWhere, isEmptyFilter } from "./resolve-where.js";
 import { fromRow, toRow } from "./row-mapping.js";
 import { applyOrderAndPaging } from "./order.js";
+import { compileFastFind, compileFastUpdate, compileFastDelete, runFast } from "./fast-path.js";
 import { ValidationError } from "./errors.js";
 import { eagerLoad } from "../relations/eager-load.js";
 import { normalizeWith, parentKeysNeeded } from "../relations/with-spec.js";
@@ -18,6 +19,12 @@ import { createRecords } from "./create-many.js";
 import { RelationError } from "../relations/errors.js";
 import { serializeJsonFields } from "./insert-many.js";
 import { isPostgres } from "./sequence.js";
+import { dialectOfClient } from "../fields/storage.js";
+import { resolveDb } from "../transaction/context.js";
+import { upsertRecords } from "./upsert.js";
+import { splitValueExpressions } from "./value.js";
+import { translatingErrors } from "./database-errors.js";
+import { instrumentConnection } from "../dialect/transaction-guard.js";
 
 /**
  * The CRUD surface for a single model. Every method speaks in field
@@ -53,14 +60,19 @@ export class Repository {
     fieldTypeRegistry = defaultFieldTypeRegistry,
     modelRegistry = undefined,
   ) {
-    this.db = db;
+    this.db = instrumentConnection(db);
     this.model = model;
     this.fieldTypeRegistry = fieldTypeRegistry;
     this.modelRegistry = modelRegistry;
   }
 
+  /** The connection to run on: `trx`, else the transaction open in this async flow, else this.db. */
+  #conn(trx) {
+    return resolveDb(this.db, trx);
+  }
+
   #queryBuilder(trx) {
-    return (trx ?? this.db)(this.model.tableName);
+    return this.#conn(trx)(this.model.tableName);
   }
 
   #createRuntime() {
@@ -88,6 +100,17 @@ export class Repository {
    * @returns {Promise<Record<string, unknown>>}
    * @throws {ValidationError}
    */
+  /** Insert, or update the row with the same `conflict` key - see upsertRecords(). Since 0.2.0. */
+  async upsert(data, options = {}) {
+    const [record] = await upsertRecords(this.#createRuntime(), this.model, [data], { ...options, labels: [""] });
+    return record;
+  }
+
+  /** Many upserts, one statement per chunk - see upsertRecords(). Since 0.2.0. */
+  async upsertMany(dataList, options = {}) {
+    return upsertRecords(this.#createRuntime(), this.model, dataList, options);
+  }
+
   async create(data, options = {}) {
     const [record] = await createRecords(
       this.#createRuntime(),
@@ -173,27 +196,32 @@ export class Repository {
         : [],
     );
 
-    const where = resolveWhere(
-      this.model,
-      filter,
-      this.fieldTypeRegistry,
-      this.modelRegistry,
-    );
-    let query = this.#queryBuilder(options.trx).where(where);
-    if (plan.columns) query = query.select(plan.columns);
-    query = applyOrderAndPaging(query, this.model, options);
-
-    const rows = await query;
+    const conn = this.#conn(options.trx);
+    // Most finds are written as SQL directly and reuse a prepared statement (crud/fast-path.js);
+    // the rest - and anything that path declines - are built with Knex.
+    const fast = compileFastFind(this.db, this.model, filter, plan.columns, options, this.fieldTypeRegistry);
+    let rows = fast ? await runFast(conn, fast) : undefined;
+    if (rows === undefined) {
+      const where = resolveWhere(
+        this.model,
+        filter,
+        this.fieldTypeRegistry,
+        this.modelRegistry,
+      );
+      let query = conn(this.model.tableName).where(where);
+      if (plan.columns) query = query.select(plan.columns);
+      query = applyOrderAndPaging(query, this.model, options);
+      if (options.lock !== undefined) query = applyLock(query, conn, this.model.name, options);
+      rows = await query;
+    }
+    const readOptions = { computed: plan.computed, jsonParsed: isPostgres(this.db), dialect: dialectOfClient(this.db.client) };
     const records = rows.map((row) =>
-      fromRow(this.model, row, this.fieldTypeRegistry, {
-        computed: plan.computed,
-        jsonParsed: isPostgres(this.db),
-      }),
+      fromRow(this.model, row, this.fieldTypeRegistry, readOptions),
     );
 
     if (tree.size > 0) {
       await eagerLoad(
-        options.trx ?? this.db,
+        conn,
         this.modelRegistry,
         this.model,
         records,
@@ -247,7 +275,7 @@ export class Repository {
    */
   async aggregate(filter = {}, options = {}) {
     return runAggregate({
-      db: options.trx ?? this.db,
+      db: this.#conn(options.trx),
       model: this.model,
       filter,
       options,
@@ -357,7 +385,7 @@ export class Repository {
     const { trx, ...constraints } = options;
     const withSpec = typeof spec === "string" ? { [spec]: constraints } : spec;
     await eagerLoad(
-      trx ?? this.db,
+      this.#conn(trx),
       modelRegistry,
       this.model,
       records,
@@ -410,29 +438,37 @@ export class Repository {
       });
     }
     assertPrimaryKeyUntouched(this.model, data);
+    // Value.increment()/decrement() become `col = col + ?` (since 0.2.0); the rest is validated as usual.
+    const { plain, hasExpressions, toSet, expressions } = splitValueExpressions(this.model, data, this.fieldTypeRegistry);
     const { errors, values } = prepareWrite(
       this.model,
-      data,
+      plain,
       { partial: true },
       this.fieldTypeRegistry,
     );
     if (Object.keys(errors).length > 0) {
       throw new ValidationError(this.model.name, errors);
     }
-    if (Object.keys(values).length === 0) {
+    if (Object.keys(values).length === 0 && !hasExpressions) {
       throw new ValidationError(this.model.name, {
         _: ["update() requires at least one field to update"],
       });
     }
 
-    const where = resolveWhere(
-      this.model,
-      filter,
-      this.fieldTypeRegistry,
-      this.modelRegistry,
-    );
-    const row = toRow(this.model, serializeJsonFields(this.model, values));
-    return this.#queryBuilder(options.trx).where(where).update(row);
+    const row = toRow(this.model, serializeJsonFields(this.model, values, this.fieldTypeRegistry));
+    const conn = this.#conn(options.trx);
+    const fast = compileFastUpdate(this.db, this.model, filter, row, expressions, this.fieldTypeRegistry);
+    return translatingErrors(this.model, async () => {
+      const changed = fast ? await runFast(conn, fast) : undefined;
+      if (changed !== undefined) return changed;
+      const where = resolveWhere(
+        this.model,
+        filter,
+        this.fieldTypeRegistry,
+        this.modelRegistry,
+      );
+      return conn(this.model.tableName).where(where).update({ ...row, ...toSet(conn) });
+    });
   }
 
   /**
@@ -455,22 +491,29 @@ export class Repository {
       });
     }
 
-    const where = resolveWhere(
-      this.model,
-      filter,
-      this.fieldTypeRegistry,
-      this.modelRegistry,
-    );
+    const fast = hasIncomingRelations(this.modelRegistry, this.model.name) ? null : compileFastDelete(this.db, this.model, filter, this.fieldTypeRegistry);
+    const where = fast
+      ? null
+      : resolveWhere(
+          this.model,
+          filter,
+          this.fieldTypeRegistry,
+          this.modelRegistry,
+        );
 
     // Referential integrity (restrict / set null / cascade) is enforced by the database's own
     // foreign keys, so this is one statement. Only a model that a `constraint: false` relation
     // points at takes the slower path, where the ORM applies onDelete itself.
     try {
+      if (fast) {
+        const deleted = await runFast(this.#conn(options.trx), fast);
+        if (deleted !== undefined) return deleted;
+      }
       if (!hasIncomingRelations(this.modelRegistry, this.model.name)) {
-        return await this.#queryBuilder(options.trx).where(where).delete();
+        return await this.#queryBuilder(options.trx).where(where ?? resolveWhere(this.model, filter, this.fieldTypeRegistry, this.modelRegistry)).delete();
       }
       return await deleteRowsWithCascade(
-        this.db,
+        this.#conn(options.trx),
         this.modelRegistry,
         this.model,
         where,
@@ -504,4 +547,29 @@ export function createRepository(
   modelRegistry = undefined,
 ) {
   return new Repository(db, model, fieldTypeRegistry, modelRegistry);
+}
+
+/**
+ * Row locking for find() (since 0.2.0): `{ lock: "update" }` reads the rows with SELECT ... FOR
+ * UPDATE, so no other transaction can change (or lock) them until this one ends - the safe way to
+ * check-then-write (a balance, stock, a job queue). `"share"` lets others read-lock too but not
+ * write. `skipLocked: true` skips rows another transaction holds (a job queue's "take the next free
+ * one"). Only meaningful inside a transaction, so it is refused outside one.
+ *
+ * SQLite has no row locks and needs none: a write transaction locks the whole database, and
+ * transactions run one at a time. There the option is accepted and does nothing.
+ */
+function applyLock(query, conn, modelName, options) {
+  const mode = options.lock;
+  if (mode !== "update" && mode !== "share") {
+    throw new ValidationError(modelName, { lock: ['`lock` must be "update" or "share"'] });
+  }
+  if (!conn.isTransaction) {
+    throw new ValidationError(modelName, {
+      lock: ["`lock` only works inside a transaction: wrap the read and the write in transaction(async () => { ... })"],
+    });
+  }
+  if (!isPostgres(conn)) return query;
+  query = mode === "update" ? query.forUpdate() : query.forShare();
+  return options.skipLocked ? query.skipLocked() : query;
 }

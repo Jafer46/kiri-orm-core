@@ -6,6 +6,7 @@ import { defaultNamingStrategy } from "./naming.js";
 import { InvalidModelDefinitionError } from "./errors.js";
 import { defineRelation } from "../relations/define-relation.js";
 import { resolvePrimaryKey } from "./primary-key.js";
+import { defineConstraints } from "./constraints.js";
 
 /**
  * @typedef {Object} ModelDescriptor
@@ -206,6 +207,8 @@ export function defineModel(
 
   const tableName = options.table ?? namingStrategy.modelToTable(options.name);
 
+  const constraints = defineConstraints(options.name, tableName, options.constraints, fields, columns);
+
   return Object.freeze({
     name: options.name,
     tableName,
@@ -214,5 +217,6 @@ export function defineModel(
     columns: Object.freeze(columns),
     relations: Object.freeze(relations),
     computed: Object.freeze(computed),
+    constraints,
   });
 }

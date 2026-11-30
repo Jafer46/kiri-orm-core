@@ -255,7 +255,7 @@ describe.each(eachDialect())("relations - %s", ({ name, connect }) => {
         }
 
         const { count } = await countQueries(db, () => repos.for("invoice").find({}, { with: ["tags"] }));
-        expect(count).toBe(3); // 1 base + 1 pivot + 1 related, regardless of the 5 invoices/tags
+        expect(count).toBe(2); // 1 base + 1 related joined to the pivot, regardless of the 5 invoices/tags
       });
     });
 

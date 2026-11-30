@@ -1,11 +1,14 @@
 import { defaultFieldTypeRegistry } from "../fields/default-registry.js";
 import { Repository } from "../crud/repository.js";
-import { createEntity, diffEntity, mergeRecordIntoEntity, ENTITY_META } from "./entity.js";
+import { createEntity, diffEntity, mergeRecordIntoEntity, ENTITY_META, originalValue } from "./entity.js";
 import { HookRegistry } from "./hooks.js";
 import { createRecords } from "../crud/create-many.js";
+import { upsertRecords } from "../crud/upsert.js";
 import { assertPrimaryKeyUntouched } from "../crud/prepare-write.js";
 import { withPrimaryKey } from "../crud/select.js";
 import { primaryKeyOf } from "../models/primary-key.js";
+import { saveEntityLifecycle, deleteEntityLifecycle } from "./lifecycle.js";
+import { resolveDb } from "../transaction/context.js";
 
 /**
  * Ties together identity-mapped loading, dirty-tracked saving, and
@@ -32,6 +35,8 @@ export class UnitOfWork {
    * @param {import('../fields/registry.js').FieldTypeRegistry} [options.fieldTypeRegistry]
    * @param {HookRegistry} [options.hooks]
    * @param {import('knex').Knex.Transaction} [options.trx]
+   * @param {boolean} [options.identityMap] - keep one object per row across reads (default true).
+   *   False: every read returns fresh objects and nothing is retained - for a long-lived unit.
    */
   constructor(db, modelRegistry, options = {}) {
     this.db = db;
@@ -40,6 +45,7 @@ export class UnitOfWork {
     this.hooks = options.hooks ?? new HookRegistry();
     this.trx = options.trx;
     this.identityMap = new Map(); // `${modelName}:${pkValue}` -> entity
+    this.tracksIdentity = options.identityMap !== false;
   }
 
   #repositoryFor(modelName) {
@@ -68,7 +74,7 @@ export class UnitOfWork {
     // Same rule as the global API's withIdentityMap(): only a row with a primary key value has an
     // identity. Before 0.1.7 a model without a primary key keyed every row as "<model>:undefined",
     // so find() returned the first row's object once per row.
-    if (pk === null || record[pk] === undefined || record[pk] === null) {
+    if (!this.tracksIdentity || pk === null || record[pk] === undefined || record[pk] === null) {
       return createEntity(record, model, modelName, hooks);
     }
     const key = this.#identityKey(modelName, record[pk]);
@@ -131,6 +137,16 @@ export class UnitOfWork {
    * @param {{ trx?: import('knex').Knex.Transaction }} [options]
    * @returns {Promise<Record<string, unknown>>}
    */
+  /** Insert or update by `conflict` key, as tracked entities (see crud/upsert.js). Since 0.2.0. */
+  async upsert(modelName, data, options = {}) {
+    const [entity] = await upsertRecords(this.#createRuntime(), this.modelRegistry.getModel(modelName), [data], { ...options, labels: [""] });
+    return entity;
+  }
+
+  async upsertMany(modelName, dataList, options = {}) {
+    return upsertRecords(this.#createRuntime(), this.modelRegistry.getModel(modelName), dataList, options);
+  }
+
   async create(modelName, data, options = {}) {
     const model = this.modelRegistry.getModel(modelName);
     const [entity] = await createRecords(this.#createRuntime(), model, [data], { ...options, labels: [""] });
@@ -194,70 +210,42 @@ export class UnitOfWork {
    * @param {{}} [options]
    */
   async saveEntity(entity, options = {}) {
-    const { model, modelName, original } = entity[ENTITY_META];
-    const dirty = diffEntity(entity, model);
-
-    if (Object.keys(dirty).length === 0) {
-      return entity;
-    }
-
-    const originalSnapshot = { ...original };
-
-    try {
-      assertPrimaryKeyUntouched(model, dirty); // before any hook sees an id change
-      await this.hooks.run(modelName, "beforeUpdate", entity, dirty, originalSnapshot);
-      await this.hooks.run(modelName, "beforeSave", entity, dirty, originalSnapshot);
-
-      const { repo } = this.#repositoryFor(modelName);
-      const pk = primaryKeyOf(model);
-      await repo.update({ [pk]: original[pk] }, dirty, options);
-    } catch (err) {
-      // Nothing was persisted - revert entity's live values to match
-      // what's actually in the database rather than leaving them at
-      // whatever the caller had just (unsuccessfully) tried to save.
-      for (const key of Object.keys(dirty)) {
-        entity[key] = original[key];
-      }
-      throw err;
-    }
-
-    // Write dirty's final values onto both entity and original - not
-    // entity's (possibly stale) value into original. A before* hook
-    // may have added a field to `dirty` that the caller never touched
-    // directly (e.g. auto-stamping `publishedAt`), and the entity
-    // itself needs to reflect that too, not just the database.
-    for (const [key, value] of Object.entries(dirty)) {
-      entity[key] = value;
-      original[key] = value;
-    }
-
-    await this.hooks.run(modelName, "afterUpdate", entity, dirty, originalSnapshot);
-    await this.hooks.run(modelName, "afterSave", entity, dirty, originalSnapshot);
-
-    return entity;
+    const { model, modelName } = entity[ENTITY_META];
+    const { repo } = this.#repositoryFor(modelName);
+    const pk = primaryKeyOf(model);
+    const id = originalValue(entity, pk);
+    // Shared with the global API (uow/lifecycle.js). Since 0.2.0 a save that matches no row throws
+    // SaveDeletedError here too (UnitOfWork used to report success).
+    return saveEntityLifecycle({
+      entity,
+      model,
+      modelName,
+      hooks: this.hooks,
+      db: resolveDb(this.db, options.trx ?? this.trx),
+      write: (conn, changes) => repo.update({ [pk]: id }, changes, { ...options, trx: conn.isTransaction ? conn : options.trx }),
+    });
   }
 
   /**
-   * Called by a tracked entity's `.delete()`. Runs `beforeDelete`,
-   * issues the DELETE, removes the entity from the identity map, then
-   * runs `afterDelete`.
+   * Called by a tracked entity's `.delete()`: hooks and the DELETE as one unit, then the entity
+   * leaves the identity map.
    *
    * @param {Record<string, unknown>} entity
    * @param {{}} [options]
    */
   async deleteEntity(entity, options = {}) {
-    const { model, modelName, original } = entity[ENTITY_META];
-
-    await this.hooks.run(modelName, "beforeDelete", entity);
-
+    const { model, modelName } = entity[ENTITY_META];
     const { repo } = this.#repositoryFor(modelName);
     const pk = primaryKeyOf(model);
-    await repo.delete({ [pk]: original[pk] }, options);
-
-    this.identityMap.delete(this.#identityKey(modelName, original[pk]));
-
-    await this.hooks.run(modelName, "afterDelete", entity);
-
+    const id = originalValue(entity, pk);
+    await deleteEntityLifecycle({
+      entity,
+      modelName,
+      hooks: this.hooks,
+      db: resolveDb(this.db, options.trx ?? this.trx),
+      write: (conn) => repo.delete({ [pk]: id }, { ...options, trx: conn.isTransaction ? conn : options.trx }),
+    });
+    this.identityMap.delete(this.#identityKey(modelName, id));
     return true;
   }
 }

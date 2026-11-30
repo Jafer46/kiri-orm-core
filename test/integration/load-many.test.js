@@ -45,7 +45,7 @@ describe.each(MATRIX)("loadMany / load - $name", ({ surface, run }) => {
     setup(async ({ post, fresh, db }) => {
       const posts = await fresh();
       const { queries } = await captureQueries(db, () => post.loadMany(posts, ["author", { tags: { select: ["name"] }, comments: { limit: 1 } }]));
-      expect(selects(queries)).toHaveLength(1 + 2 + 1); // author; tags (pivot + tags); comments
+      expect(selects(queries)).toHaveLength(1 + 1 + 1); // author; tags (joined to the pivot); comments
       expect(posts.map((p) => [p.author.firstName, p.tags.length, p.comments.length])).toEqual([["Ada", 3, 1], ["Alan", 2, 1], ["Ada", 0, 0]]);
 
       const again = await fresh();

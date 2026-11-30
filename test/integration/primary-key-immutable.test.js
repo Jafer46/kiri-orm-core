@@ -125,7 +125,7 @@ describe.each(eachIsolatedDialect())("syncSequences() - $name", ({ name, run }) 
     run(async (db) => {
       const { client } = await setupClient(db);
       await db("post").insert([{ id: 1, title: "raw" }, { id: 2, title: "raw" }]);
-      await expect(client.models.post.create({ title: "auto" })).rejects.toThrow(/duplicate key/);
+      await expect(client.models.post.create({ title: "auto" })).rejects.toMatchObject({ name: "UniqueViolationError", fields: ["id"], code: "23505" }); // since 0.2.0 an ORM error
     }));
 
   it("client.syncSequences() repairs it, and never reuses or collides", () =>

@@ -21,32 +21,36 @@ describe.each(eachIsolatedDialect())("client.models.<name>.createMany - $name", 
   it("returns tracked entities: same instances find() gives back, with working save()", () =>
     run(async (db) => {
       const client = await setupClient(db);
-      const posts = await client.models.post.createMany([
-        { id: 1, title: "one" },
-        { id: 2, title: "two" },
-      ]);
+      await client.transaction(async (tx) => {
+        const posts = await tx.models.post.createMany([
+          { id: 1, title: "one" },
+          { id: 2, title: "two" },
+        ]);
 
-      expect(posts.map((p) => p.title)).toEqual(["one", "two"]);
-      const found = await client.models.post.findOne({ id: 2 });
-      expect(found).toBe(posts[1]); // identity map, exactly like create()
+        expect(posts.map((p) => p.title)).toEqual(["one", "two"]);
+        const found = await tx.models.post.findOne({ id: 2 });
+        expect(found).toBe(posts[1]); // identity map inside client.transaction(), exactly like create()
 
-      posts[1].title = "renamed";
-      await posts[1].save();
+        posts[1].title = "renamed";
+        await posts[1].save();
+      });
       expect((await db("post").where({ id: 2 }).first()).title).toBe("renamed");
     }));
 
   it("creates nested children as tracked entities too", () =>
     run(async (db) => {
       const client = await setupClient(db);
-      await client.models.post.createMany([
-        { id: 1, title: "p", comments: [Command.create({ id: 10, body: "hi" })] },
-      ]);
-      expect(client.unitOfWork.identityMap.has("post:1")).toBe(true);
-      expect(client.unitOfWork.identityMap.has("comment:10")).toBe(true);
+      await client.transaction(async (tx) => {
+        await tx.models.post.createMany([
+          { id: 1, title: "p", comments: [Command.create({ id: 10, body: "hi" })] },
+        ]);
+        expect(tx.unitOfWork.identityMap.has("post:1")).toBe(true);
+        expect(tx.unitOfWork.identityMap.has("comment:10")).toBe(true);
 
-      const comment = await client.models.comment.findOne({ id: 10 });
-      comment.body = "edited";
-      await comment.save(); // a real, dirty-tracked entity
+        const comment = await tx.models.comment.findOne({ id: 10 });
+        comment.body = "edited";
+        await comment.save(); // a real, dirty-tracked entity
+      });
       expect((await db("comment").where({ id: 10 }).first()).body).toBe("edited");
     }));
 
@@ -107,8 +111,9 @@ describe.each(eachIsolatedDialect())("createMany - hooks - $name", ({ run }) => 
     run(async (db) => {
       const hooks = new HookRegistry();
       const rowsSeenByHooks = [];
-      hooks.on("post", "beforeCreate", async () => {
-        rowsSeenByHooks.push(await count(db, "post"));
+      // Since 0.2.0 hooks run inside the write's transaction: query through ctx.trx (or a model call).
+      hooks.on("post", "beforeCreate", async (data, ctx) => {
+        rowsSeenByHooks.push(await count(ctx.trx ?? db, "post"));
       });
       const client = await setupClient(db, hooks);
 
@@ -154,7 +159,9 @@ describe.each(eachIsolatedDialect())("createMany - hooks - $name", ({ run }) => 
           .catch((e) => e)
       );
       expect(result.message).toBe("no row 3");
-      expect(queries).toHaveLength(0);
+      // Since 0.2.0 the hooks run inside a transaction (BEGIN ... ROLLBACK), but no row is written.
+      expect(queries.filter(({ sql }) => /^\s*insert/i.test(sql))).toHaveLength(0);
+      expect(await count(db, "post")).toBe(0);
     }));
 
   it("fires no after-hooks and tracks no entities when the write fails", () =>

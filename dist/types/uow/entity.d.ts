@@ -6,35 +6,34 @@
  * shape to work with.
  */
 export declare const ENTITY_META: unique symbol;
+/** @returns {unknown} the snapshot form of `value` */
+export declare function toSnapshot(value: any, field: any): unknown;
 /**
- * Wraps a plain record (as returned by Repository) into a tracked
- * entity: same enumerable field properties, plus a hidden snapshot of
- * the values as-loaded and non-enumerable save()/delete() methods
- * that call whatever `handlers.save`/`handlers.delete` functions the
- * caller supplies.
+ * The entity's as-loaded values as a plain object (fresh Dates and json values), e.g. a hook's
+ * `ctx.original`. `entity[ENTITY_META].original` returns the same: a copy, so writing to it
+ * changes nothing (use markClean()).
+ */
+export declare function originalValues(entity: any): {};
+/** One as-loaded value (e.g. the primary key a save/delete targets). */
+export declare function originalValue(entity: any, fieldName: any): any;
+/** Records `value` as the stored value of `fieldName`: the field is clean again. */
+export declare function markClean(entity: any, fieldName: any, value: any): void;
+/**
+ * Turns a plain record into a tracked entity: same enumerable field properties, plus a hidden
+ * snapshot of the values as loaded and non-enumerable save()/delete() methods that call whatever
+ * `handlers.save`/`handlers.delete` functions the caller supplies.
  *
- * Deliberately decoupled from any particular coordinator object
- * (originally this took a `UnitOfWork` instance directly and called
- * `unitOfWork.saveEntity(entity, ...)`) - `handlers` just needs
- * `save(entity, options)` and `delete(entity, options)` functions,
- * which lets a document be fully self-contained: it can carry
- * everything it needs to save/delete itself without requiring an
- * external identity-map-holding object to mediate. `UnitOfWork` still
- * supplies handlers bound to itself (for identity-mapped, per-
- * transaction use), but the global Mongoose-style `createModel()` API
- * supplies handlers with no external coordinator at all - just a
- * shared connection and hook registry captured in a closure.
+ * The record itself becomes the entity (since 0.2.0; before, its values were copied onto a new
+ * object): every record handed in here is a fresh fromRow() result nothing else holds, and its
+ * computed getters already read the record itself. What makes in-place edits visible
+ * (`entity.dueDate.setDate(...)`, `entity.meta.tags.push(...)`) is the snapshot: it's taken by
+ * value (see toSnapshot), never shares an object with the live record.
  *
- * The entity's live values and its `original` snapshot are built as
- * two SEPARATE clones for mutable field types (see cloneFieldValue) -
- * critical for correctness: without this, `entity.dueDate` and
- * `original.dueDate` would be the same Date object, and mutating one
- * in place would silently mutate the other too, making every
- * in-place edit invisible to diffEntity(). A dedicated test
- * (`flags a date field as dirty when mutated in place`) caught this
- * exact bug during development.
+ * Decoupled from any particular coordinator: `handlers` just needs `save(entity, options)` and
+ * `delete(entity, options)`. UnitOfWork supplies handlers bound to itself, the global API ones
+ * closing over the connection and hook registry.
  *
- * @param {Record<string, unknown>} record
+ * @param {Record<string, unknown>} record - a fresh fromRow() result; becomes the entity
  * @param {import('../models/define-model.js').ModelDescriptor} model
  * @param {string} modelName
  * @param {{ save: (entity: object, options?: object) => Promise<unknown>, delete: (entity: object, options?: object) => Promise<unknown> }} handlers
@@ -42,10 +41,7 @@ export declare const ENTITY_META: unique symbol;
 export declare function createEntity(record: Record<string, unknown>, model: import('../models/define-model.js').ModelDescriptor, modelName: string, handlers: {
     save: (entity: object, options?: object) => Promise<unknown>;
     delete: (entity: object, options?: object) => Promise<unknown>;
-}): {
-    readonly save: (options: any) => Promise<unknown>;
-    readonly delete: (options: any) => Promise<unknown>;
-};
+}): Record<string, unknown>;
 /**
  * Computes the set of fields whose current value differs from the
  * entity's original (as-loaded) snapshot. Only fields in `model.fields`

@@ -1,12 +1,15 @@
 import { fromRow } from "../crud/row-mapping.js";
 import { isPostgres } from "../crud/sequence.js";
+import { dialectOfClient } from "../fields/storage.js";
 import { IN_LIST_CHUNK } from "../crud/chunk.js";
+import { nullsClause, orderWithNulls } from "../crud/order.js";
 import { chunkArray } from "../crud/insert-many.js";
 import { planSelect, stripHidden } from "../crud/select.js";
 import { RelationError } from "./errors.js";
 import { resolveLocalKey } from "./keys.js";
 import { normalizeWith, parentKeysNeeded } from "./with-spec.js";
 import { primaryKeyOf } from "../models/primary-key.js";
+import { compileFastFind, runFast } from "../crud/fast-path.js";
 
 /**
  * Fails clearly when the records being loaded onto don't carry the field a relation is
@@ -27,7 +30,7 @@ function assertKeysLoaded(records, keys, relationName, model) {
 /**
  * Batch-loads one relation for a whole set of already-fetched records
  * and attaches the result onto each record under `relationName`.
- * Exactly one additional query is issued (two for belongsToMany: one
+ * Exactly one additional query is issued per relation (since 0.2.0 belongsToMany too; before, one
  * against the pivot table, one against the related table) regardless
  * of how many records are in `records` - this is the N+1 prevention
  * the roadmap calls for. See defineRelation() for what `foreignKey`/
@@ -60,14 +63,14 @@ async function loadOneRelation(db, modelRegistry, model, records, relationName, 
   const table = relatedModel.tableName;
   const windowed = node.limit !== undefined || node.offset !== undefined;
 
-  const toRecords = (rows, plan) => rows.map((row) => fromRow(relatedModel, row, fieldTypeRegistry, { computed: plan.computed, jsonParsed: isPostgres(db) }));
+  const toRecords = (rows, plan) => rows.map((row) => fromRow(relatedModel, row, fieldTypeRegistry, { computed: plan.computed, jsonParsed: isPostgres(db), dialect: dialectOfClient(db.client) }));
 
   /** ORDER BY for the related rows: the requested order, then the primary key so ties (and a limit) are deterministic. */
   const orderFor = (prefix) => {
     const entries = [...node.order];
     const key = primaryKeyOf(relatedModel);
     if ((windowed || entries.length > 0) && key !== null && !entries.some((e) => e.field === key)) entries.push({ field: key, direction: "asc" });
-    return entries.map((e) => ({ column: `${prefix}${relatedModel.columns[e.field]}`, direction: e.direction }));
+    return entries.map((e) => ({ column: `${prefix}${relatedModel.columns[e.field]}`, direction: e.direction, nulls: e.nulls, field: e.field === key ? null : relatedModel.fields[e.field] }));
   };
 
   /**
@@ -79,15 +82,25 @@ async function loadOneRelation(db, modelRegistry, model, records, relationName, 
    */
   const read = async (matchColumn, values, ownKey) => {
     const plan = planSelect(relatedModel, node.select, [ownKey, ...nestedKeys]);
-    const rows = await inChunks(values, (chunk) => readChunk(matchColumn, chunk, plan));
+    const rows = await inChunks(values, (chunk) => readChunk(matchColumn, chunk, plan, ownKey));
     return { hidden: plan.hidden, related: toRecords(rows, plan) };
   };
-  const readChunk = async (matchColumn, values, plan) => {
+  const readChunk = async (matchColumn, values, plan, ownKey) => {
+    if (!windowed || values.length === 1) {
+      // The plain read (no per-parent window) is a find() on the related model: written directly
+      // when it can be (crud/fast-path.js), like any find.
+      const order = orderFor("").map((o) => [relatedModelField(o.column), o.direction, o.nulls]);
+      const filter = [[ownKey, "in", values], ...(node.where === undefined ? [] : [asDomain(node.where)])];
+      const paging = windowed ? { limit: node.limit, offset: node.offset } : {};
+      const fast = compileFastFind(db, relatedModel, filter, plan.columns, { orderBy: order, ...paging }, fieldTypeRegistry);
+      const rows = fast ? await runFast(db, fast) : undefined;
+      if (rows !== undefined) return rows;
+    }
     let query = db(table).whereIn(matchColumn, values);
     if (node.whereFn) query = query.where(node.whereFn);
 
     let rows;
-    if (windowed) {
+    if (windowed && values.length > 1) {
       const order = orderFor("");
       const orderBy = order.map((o) => `?? ${o.direction === "desc" ? "DESC" : "ASC"}`).join(", ");
       const inner = query
@@ -96,11 +109,18 @@ async function loadOneRelation(db, modelRegistry, model, records, relationName, 
       rows = await rankWindow(db, inner, plan.columns, node);
     } else {
       if (plan.columns) query = query.select(plan.columns);
-      for (const { column, direction } of orderFor("")) query = query.orderBy(column, direction);
+      for (const { column, direction, nulls, field } of orderFor("")) query = orderWithNulls(query, column, direction, nullsClause(query, field, direction, nulls));
+      // One parent: a limit per parent is just a LIMIT, no window function needed (since 0.2.0).
+      if (windowed) {
+        if (node.limit !== undefined) query = query.limit(node.limit);
+        if (node.offset) query = query.offset(node.offset);
+      }
       rows = await query;
     }
     return rows;
   };
+  const fieldOfColumn = new Map(Object.entries(relatedModel.columns).map(([field, column]) => [column, field]));
+  const relatedModelField = (column) => fieldOfColumn.get(column);
   const nothing = { relatedModel, related: [], hidden: [] };
 
   if (relation.type === "belongsTo") {
@@ -158,11 +178,12 @@ async function loadOneRelation(db, modelRegistry, model, records, relationName, 
       );
     }
 
-    // Ordering or limiting a many-to-many needs the pivot and the related rows together (the order is by
-    // the RELATED row's columns, and a limit counts per parent), so that case is one joined statement.
-    if (windowed || node.order.length > 0) {
+    // One joined statement: the pivot and the related rows together (since 0.2.0 also when there's
+    // no order or limit; before, that case read the pivot, then the related rows - two round trips).
+    {
       const plan = planSelect(relatedModel, node.select, [relatedKey, ...nestedKeys]);
-      const related = (node.whereFn ? db(table).where(node.whereFn) : db(table)).as("t");
+      // A `where` on the related rows needs them as a subquery; otherwise join the table itself.
+      const related = node.whereFn ? db(table).where(node.whereFn).as("t") : `${table} as t`;
       const order = orderFor("t.");
 
       const rows = await inChunks(localValues, async (chunk) => {
@@ -172,16 +193,21 @@ async function loadOneRelation(db, modelRegistry, model, records, relationName, 
           .select(db.raw("?? AS ??", [`pv.${relation.foreignKey}`, PARENT]))
           .select(plan.columns ? plan.columns.map((c) => `t.${c}`) : "t.*");
 
-        if (windowed) {
+        if (windowed && chunk.length > 1) {
           const orderBy = order.map((o) => `?? ${o.direction === "desc" ? "DESC" : "ASC"}`).join(", ");
           query = query.select(db.raw(`row_number() OVER (PARTITION BY ?? ORDER BY ${orderBy}) AS ??`, [`pv.${relation.foreignKey}`, ...order.map((o) => o.column), RANK]));
           return rankWindow(db, query, plan.columns ? [...plan.columns.map((c) => c), PARENT] : null, node, PARENT);
         }
-        for (const { column, direction } of order) query = query.orderBy(column, direction);
+        for (const { column, direction, nulls, field } of order) query = orderWithNulls(query, column, direction, nullsClause(query, field, direction, nulls));
+        if (windowed) {
+          // One parent: the per-parent limit is a plain LIMIT.
+          if (node.limit !== undefined) query = query.limit(node.limit);
+          if (node.offset) query = query.offset(node.offset);
+        }
         return query;
       });
 
-      // The same related row may sit under several parents: one object, shared, as in the unordered path.
+      // The same related row may sit under several parents: one object, shared between them.
       const byKey = new Map();
       const byParent = new Map();
       for (const row of rows) {
@@ -195,32 +221,6 @@ async function loadOneRelation(db, modelRegistry, model, records, relationName, 
       return { relatedModel, related: [...byKey.values()], hidden: plan.hidden };
     }
 
-    // Only the two link columns are needed from the pivot table.
-    const pivotRows = await inChunks(localValues, (chunk) =>
-      db(relation.through).select(relation.foreignKey, relation.otherKey).whereIn(relation.foreignKey, chunk)
-    );
-    const relatedIds = uniqueDefined(pivotRows.map((row) => row[relation.otherKey]));
-
-    let related = [];
-    let hidden = [];
-    let relatedById = new Map();
-    if (relatedIds.length > 0) {
-      ({ related, hidden } = await read(relatedModel.columns[relatedKey], relatedIds, relatedKey));
-      relatedById = new Map(related.map((rec) => [rec[relatedKey], rec]));
-    }
-
-    const idsByLocalKey = new Map();
-    for (const row of pivotRows) {
-      const key = row[relation.foreignKey];
-      if (!idsByLocalKey.has(key)) idsByLocalKey.set(key, []);
-      idsByLocalKey.get(key).push(row[relation.otherKey]);
-    }
-
-    for (const r of records) {
-      const ids = idsByLocalKey.get(r[localKey]) ?? [];
-      r[relationName] = ids.map((id) => relatedById.get(id)).filter((rec) => rec !== undefined);
-    }
-    return { relatedModel, related, hidden };
   }
 
   return nothing;
@@ -240,6 +240,11 @@ async function rankWindow(db, inner, columns, node, extraColumn = null) {
   outer = outer.where(RANK, ">", offset);
   if (node.limit !== undefined) outer = outer.where(RANK, "<=", offset + node.limit);
   return outer.orderBy(RANK);
+}
+
+/** A `where` of a `with` entry as a domain (a plain object is equality on each of its fields). */
+function asDomain(where) {
+  return Array.isArray(where) ? where : Object.entries(where).map(([field, value]) => [field, "=", value]);
 }
 
 function uniqueDefined(values) {

@@ -16,10 +16,13 @@ const MATRIX = eachIsolatedDialect().flatMap((dialect) =>
 );
 
 describe.each(MATRIX)("select + identity map - $name", ({ surface, run }) => {
-  // The global API only has an identity map inside withIdentityMap(); the client always has one.
+  // An identity map exists only inside withIdentityMap() (global) or client.transaction() (client,
+  // since 0.2.0). The client surface turns its unit of work's map on directly so the raw reads
+  // below don't wait on an open transaction.
   const setup = (fn) =>
     run(async (db) => {
       const api = await makeApi(surface, db);
+      if (api.client) api.client.unitOfWork.tracksIdentity = true;
       await seed(db);
       return surface === "global" ? withIdentityMap(() => fn(api, db)) : fn(api, db);
     });

@@ -17,12 +17,14 @@ import { META_MODELS_TABLE, META_FIELDS_TABLE } from "./reserved-tables.js";
  */
 export async function ensureMetaModel(trx, model, now) {
   const existing = await trx(META_MODELS_TABLE).where({ name: model.name }).first();
+  const constraints = serializeConstraints(model.constraints);
 
   if (existing) {
     await trx(META_MODELS_TABLE).where({ id: existing.id }).update({
       table_name: model.tableName,
       updated_at: now,
       removed_at: null,
+      constraints,
     });
     return existing.id;
   }
@@ -33,6 +35,7 @@ export async function ensureMetaModel(trx, model, now) {
     created_at: now,
     updated_at: now,
     removed_at: null,
+    constraints,
   });
   const created = await trx(META_MODELS_TABLE).where({ name: model.name }).first();
   return created.id;
@@ -180,4 +183,29 @@ export async function flagRemovedFields(trx, modelId, currentFieldNames, now) {
     }
   }
   return removed;
+}
+
+/**
+ * A model's multi-field constraints as stored in `_meta_models.constraints` (since 0.2.0):
+ * `[{ kind: "unique"|"index", name, fields, columns }]`, as JSON text.
+ *
+ * @param {import('../models/constraints.js').ModelConstraints|undefined} constraints
+ */
+export function serializeConstraints(constraints) {
+  return JSON.stringify(constraintList(constraints));
+}
+
+/** @returns {Array<{ kind: string, name: string, fields: string[], columns: string[] }>} */
+export function constraintList(constraints) {
+  const list = [];
+  for (const kind of ["unique", "index"]) {
+    for (const c of constraints?.[kind] ?? []) list.push({ kind, name: c.name, fields: [...c.fields], columns: [...c.columns] });
+  }
+  return list;
+}
+
+/** The stored constraints of a `_meta_models` row; a row from before 0.2.0 has none. */
+export function parseStoredConstraints(value) {
+  if (value === null || value === undefined) return [];
+  return typeof value === "string" ? JSON.parse(value) : value;
 }
