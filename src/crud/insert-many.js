@@ -1,5 +1,5 @@
 import { compileFastInsert, runFast } from "./fast-path.js";
-import { fromRow, toRow } from "./row-mapping.js";
+import { fromRow, fromRows, toRow } from "./row-mapping.js";
 import { primaryKeyOf } from "../models/primary-key.js";
 import { advanceSequence, isPostgres } from "./sequence.js";
 import { toStorage, dialectOfClient } from "../fields/storage.js";
@@ -228,9 +228,11 @@ export async function insertRecords(
     const returned = rows.every(hasNoValues)
       ? await insertDefaultRows(db, model.tableName, rows.length)
       : await insertRows(db, model, rows);
-    const records = returned.map((row) =>
-      fromRow(model, row, fieldTypeRegistry, { jsonParsed: isPostgres(db), dialect: dialectOfClient(db.client) }),
-    );
+    const records = fromRows(model, returned, fieldTypeRegistry, {
+      jsonParsed: isPostgres(db),
+      dialect: dialectOfClient(db.client),
+      document: options.documents === true,
+    });
     results.push(...alignToInput(model, chunk, records));
   }
   return results;

@@ -260,23 +260,41 @@ function getOrCreateModelHandle(name) {
   // and a captured one would silently keep describing the model as it was first defined.
   const descriptor = () => state.registry.getModel(name);
 
+  // Reused while the connection, the model (extendModel() replaces it) and the registry are the
+  // same: a Repository holds nothing else (since 0.3.0; before, every call built a new one).
+  let cachedRepo = null;
   function repo() {
-    return new Repository(
-      getConnection(),
-      descriptor(),
-      undefined,
-      state.registry,
-    );
+    const db = getConnection();
+    const model = descriptor();
+    if (cachedRepo === null || cachedRepo.db !== db || cachedRepo.model !== model || cachedRepo.modelRegistry !== state.registry) {
+      cachedRepo = new Repository(db, model, undefined, state.registry, { documents: true });
+    }
+    return cachedRepo;
   }
 
   function identityKey(id) {
     return `${name}:${id}`;
   }
 
+  // One object for all this model's documents (each document's EntityMeta points at it).
+  const documentHandlers = { save: saveDocument, delete: deleteDocument };
+
   function wrapDocument(record) {
-    // Outside withIdentityMap() every call builds a fresh document.
+    return wrapWith(currentIdentityMap(), descriptor(), record);
+  }
+
+  /** wrapDocument() for every record of one read: the identity map and model looked up once (since 0.3.0). */
+  function wrapDocuments(records) {
     const identityMap = currentIdentityMap();
-    const key = primaryKeyOf(descriptor());
+    const model = descriptor();
+    const out = new Array(records.length);
+    for (let i = 0; i < records.length; i++) out[i] = wrapWith(identityMap, model, records[i]);
+    return out;
+  }
+
+  function wrapWith(identityMap, model, record) {
+    // Outside withIdentityMap() every call builds a fresh document.
+    const key = identityMap ? primaryKeyOf(model) : null;
     const tracked =
       identityMap &&
       key !== null &&
@@ -286,17 +304,10 @@ function getOrCreateModelHandle(name) {
     if (tracked && identityMap.has(identityKey(record[key]))) {
       // Same rule as UnitOfWork: the in-memory instance wins for field values it already has,
       // missing fields are filled in, relations are refreshed (see mergeRecordIntoEntity()).
-      return mergeRecordIntoEntity(
-        identityMap.get(identityKey(record[key])),
-        record,
-        descriptor(),
-      );
+      return mergeRecordIntoEntity(identityMap.get(identityKey(record[key])), record, model);
     }
 
-    const document = createEntity(record, descriptor(), name, {
-      save: saveDocument,
-      delete: deleteDocument,
-    });
+    const document = createEntity(record, model, name, documentHandlers);
     if (tracked) identityMap.set(identityKey(record[key]), document);
     return document;
   }
@@ -425,7 +436,7 @@ function getOrCreateModelHandle(name) {
         filter,
         withPrimaryKey(descriptor(), options),
       );
-      return records.map(wrapDocument);
+      return wrapDocuments(records);
     },
 
     /** @param {{ trx?: import('knex').Knex.Transaction, with?: string[] }} [options] */

@@ -201,7 +201,7 @@ async function executeLevel(ctx, model, rows) {
     model,
     rows.map((row) => row.values),
     ctx.runtime.fieldTypeRegistry,
-    { chunkSize: ctx.chunkSize }
+    { chunkSize: ctx.chunkSize, documents: Boolean(ctx.runtime.wrap) }
   );
 
   const entries = records.map((record) => {

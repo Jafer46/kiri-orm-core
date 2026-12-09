@@ -1,8 +1,8 @@
 export { Repository, createRepository } from "./repository.js";
 export { RepositoryFactory } from "./repository-factory.js";
 export { runInTransaction } from "./transaction.js";
-export { ValidationError, SchemaChangedError } from "./errors.js";
-export { DatabaseConstraintError, UniqueViolationError, ForeignKeyViolationError, NotNullViolationError, CheckViolationError, OutOfRangeError, translateDatabaseError } from "./database-errors.js";
+export { ValidationError } from "./errors.js";
+export { DatabaseConstraintError, UniqueViolationError, ForeignKeyViolationError, NotNullViolationError, CheckViolationError, translateDatabaseError } from "./database-errors.js";
 export { fromRow, toRow } from "./row-mapping.js";
 export { prepareWrite, assertPrimaryKeyUntouched } from "./prepare-write.js";
 export { mapFilterToColumns } from "./map-filter.js";

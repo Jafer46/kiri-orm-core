@@ -1,3 +1,4 @@
+import { driverFor } from "../driver/index.js";
 import { runInTransactionScope, holdsTransactionFor } from "../transaction/context.js";
 import { flushAfterCommit, discardAfterCommit } from "../transaction/after-commit.js";
 import { resolveDialectValues, dialectOfClient } from "../fields/storage.js";
@@ -16,6 +17,28 @@ export class TransactionDeadlockError extends Error {
 }
 
 const INSTRUMENTED = Symbol.for("kiri-orm.transactionGuard");
+
+const SQLITE_HOLD = Symbol("kiri-orm.sqliteHold");
+
+/**
+ * The SQLite connection, to use right now without the pool - or null (since 0.3.0).
+ *
+ * better-sqlite3 runs a statement synchronously, so the direct SQL path can take the connection,
+ * run one statement and be done within a single synchronous step: no other code runs in between,
+ * so nothing can interleave with it. That's safe only while nobody holds the connection - no
+ * transaction, no Knex query in flight in another async flow - and this counts exactly that: every
+ * acquire and release on the client goes through instrumentConnection()'s wrappers. Skipping the
+ * pool saves its promises and timers (about 4.5 us of a 16 us findOne).
+ *
+ * @param {import('knex').Knex.Client} client - the base client (not a transaction's)
+ * @returns {object | null}
+ */
+export function sqliteConnectionNow(client) {
+  const hold = client[SQLITE_HOLD];
+  if (hold === undefined || hold.holders !== 0) return null;
+  const connection = hold.connection;
+  return connection !== null && connection.open === true ? connection : null;
+}
 
 /**
  * Instruments a connection's Knex client so transactions follow the code that runs in them.
@@ -59,15 +82,32 @@ export function instrumentConnection(db) {
     return finishWith(tx, state, true);
   };
 
-  if (isPostgres(client)) {
+  // The driver adapter's setup for each connection Knex hands out (since 0.3.0; pg: one query at a time).
+  const driver = driverFor(dialectOfClient(client));
+  if (driver?.prepareConnection) {
     const acquireConnection = client.acquireConnection;
-    client.acquireConnection = async function serializedAcquireConnection() {
-      return serializeQueries(await acquireConnection.call(this));
+    client.acquireConnection = async function preparedAcquireConnection() {
+      return driver.prepareConnection(await acquireConnection.call(this));
     };
   }
 
   if (isSqlite(client)) {
+    // Who holds the connection (since 0.3.0): see sqliteConnectionNow().
+    const hold = { holders: 0, connection: null };
+    Object.defineProperty(client, SQLITE_HOLD, { value: hold });
+    const releaseConnection = client.releaseConnection;
+    client.releaseConnection = function countedReleaseConnection(connection) {
+      hold.holders--;
+      return releaseConnection.call(this, connection);
+    };
     const acquireConnection = client.acquireConnection;
+    const countedAcquire = function () {
+      return acquireConnection.call(this).then((connection) => {
+        hold.holders++;
+        hold.connection = connection;
+        return connection;
+      });
+    };
     client.acquireConnection = function guardedAcquireConnection() {
       if (poolMax(client) === 1 && holdsTransactionFor(client)) {
         return Promise.reject(
@@ -78,7 +118,7 @@ export function instrumentConnection(db) {
           )
         );
       }
-      return acquireConnection.call(this);
+      return countedAcquire.call(this);
     };
   }
   return db;
@@ -165,83 +205,6 @@ function finishWith(tx, state, outermost) {
     }
   );
   return tx;
-}
-
-const SERIALIZED = Symbol.for("kiri-orm.serializedQueries");
-
-/**
- * Makes a pg connection run one query at a time (since 0.2.0). Model calls inside one transaction
- * share its connection, and `Promise.all([...])` there would otherwise hand pg a query while another
- * is still running - which pg 8 queues with a deprecation warning and pg 9 removes. Each query now
- * starts when the one before it has finished; a lone query starts at once. Streams and cursors
- * (objects with `submit`) and a connection in pipeline mode are passed straight through.
- */
-function serializeQueries(connection) {
-  if (!connection || connection[SERIALIZED] || typeof connection.query !== "function") return connection;
-  const query = connection.query;
-  const waiting = [];
-  let busy = false;
-  const start = (task) => {
-    busy = true;
-    task();
-  };
-  const done = () => {
-    busy = false;
-    const next = waiting.shift();
-    if (next) start(next);
-  };
-  connection.query = function serializedQuery(...args) {
-    if (this.pipeline || (args[0] && typeof args[0].submit === "function")) return query.apply(this, args);
-    const last = args.length - 1;
-    if (typeof args[last] === "function") {
-      const callback = args[last];
-      const run = () => {
-        args[last] = (...result) => {
-          done();
-          callback(...result);
-        };
-        try {
-          query.apply(connection, args);
-        } catch (error) {
-          done();
-          callback(error);
-        }
-      };
-      if (busy) waiting.push(run);
-      else start(run);
-      return undefined;
-    }
-    return new Promise((resolve, reject) => {
-      const run = () => {
-        let result;
-        try {
-          result = query.apply(connection, args);
-        } catch (error) {
-          done();
-          reject(error);
-          return;
-        }
-        Promise.resolve(result).then(
-          (value) => {
-            done();
-            resolve(value);
-          },
-          (error) => {
-            done();
-            reject(error);
-          }
-        );
-      };
-      if (busy) waiting.push(run);
-      else start(run);
-    });
-  };
-  Object.defineProperty(connection, SERIALIZED, { value: true });
-  return connection;
-}
-
-function isPostgres(client) {
-  return dialectOfClient(client) === "postgres";
 }
 
 function isSqlite(client) {

@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { KNEX_ONLY } from "../helpers/query-path.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -174,7 +175,7 @@ function comparable(result, options) {
   return ordered ? result : { rows: [...result.rows].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) };
 }
 
-describe.each(dialects)("find() written as SQL directly - %s", (dialect) => {
+describe.skipIf(KNEX_ONLY).each(dialects)("find() written as SQL directly - %s", (dialect) => {
   it("returns exactly what the Knex-built find returns, for 400 generated queries", () =>
     withPair(dialect, async ({ fast, knex }) => {
       const registry = new ModelRegistry();

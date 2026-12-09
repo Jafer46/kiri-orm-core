@@ -58,7 +58,7 @@ export async function upsertRecords(runtime, model, dataList, options = {}) {
 
   return translatingErrors(model, () => inTransactionIf(needsTransaction, baseDb, async (db) => {
     const postgres = isPostgres(db);
-    const readOptions = { jsonParsed: postgres, dialect: dialectOfClient(db.client) };
+    const readOptions = { jsonParsed: postgres, dialect: dialectOfClient(db.client), document: Boolean(runtime.wrap) };
 
     // Phase 1 - beforeSave hooks and validation; nothing is written.
     const rows = [];

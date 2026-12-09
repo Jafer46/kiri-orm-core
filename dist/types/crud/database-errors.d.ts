@@ -42,12 +42,6 @@ export declare class NotNullViolationError extends DatabaseConstraintError {
 export declare class CheckViolationError extends DatabaseConstraintError {
 }
 /**
- * A value doesn't fit its column's type (since 0.2.0) - e.g. 3000000000 in an `integer` column on
- * Postgres, which holds 32 bits there. Postgres reports no column for it, so `fields` is empty.
- */
-export declare class OutOfRangeError extends DatabaseConstraintError {
-}
-/**
  * The ORM error for a driver's constraint error, or the error unchanged. Columns are read from
  * Postgres' `detail` ("Key (org_id, email)=(1, a@x) already exists.", or `column` for NOT NULL)
  * and from SQLite's message ("UNIQUE constraint failed: member.org_id, member.email"), then mapped

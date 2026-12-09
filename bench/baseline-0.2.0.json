@@ -1,0 +1,26 @@
+{
+  "version": "0.2.0",
+  "date": "2026-12-07T08:08:58.271Z",
+  "machine": {
+    "node": "v22.23.5",
+    "platform": "linux x64",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "cores": 2
+  },
+  "results": {
+    "sqlite": {
+      "findOne by id (µs)": 14.5429783,
+      "find 500 rows (µs)": 1095.1944133333334,
+      "create (µs)": 23.419467800000003,
+      "save one field (µs)": 12.3524848,
+      "memory per document (bytes)": 898.70896
+    },
+    "postgres": {
+      "findOne by id (µs)": 60.557900333333336,
+      "find 500 rows (µs)": 2439.7749777777776,
+      "create (µs)": 142.518492,
+      "save one field (µs)": 56.831928000000005,
+      "memory per document (bytes)": 898.3656
+    }
+  }
+}

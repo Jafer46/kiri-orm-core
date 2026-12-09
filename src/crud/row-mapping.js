@@ -1,3 +1,11 @@
+import { charType } from "../fields/types/char.js";
+import { textType } from "../fields/types/text.js";
+import { integerType } from "../fields/types/integer.js";
+import { floatType } from "../fields/types/float.js";
+import { booleanType } from "../fields/types/boolean.js";
+import { datetimeType } from "../fields/types/datetime.js";
+import { jsonType } from "../fields/types/json.js";
+import { newDocument, attachRowSnapshot, layoutFor } from "../uow/entity.js";
 import { defaultFieldTypeRegistry } from "../fields/default-registry.js";
 import { defineComputedGetters } from "../fields/computed-access.js";
 
@@ -40,24 +48,160 @@ export const PARTIAL = Symbol("partialRecord");
  * @returns {Record<string, unknown>}
  */
 export function fromRow(model, row, fieldTypeRegistry = defaultFieldTypeRegistry, options = {}) {
-  const record = {};
+  const plan = readPlan(model, fieldTypeRegistry);
+  const record = startRecord(options);
+  const parseJsonText = !options.jsonParsed;
+  for (let i = 0; i < plan.length; i++) {
+    const entry = plan[i];
+    if (entry.columnName in row) record[entry.fieldName] = readValue(entry, row[entry.columnName], parseJsonText, options.dialect);
+  }
+  return finishRecord(record, model, options, plan);
+}
+
+/**
+ * fromRow() for every row of a query, in either shape a query returns (since 0.3.0):
+ *
+ * - `{ columns, rows }` from a driver adapter (src/driver/): each row an array, one value per
+ *   column in `columns` order. Which position holds each field is worked out once for the whole
+ *   result, not once per row.
+ * - an array of objects keyed by column name, as Knex returns them.
+ *
+ * @param {import('../models/define-model.js').ModelDescriptor} model
+ * @param {{ columns: string[], rows: unknown[][] } | Record<string, unknown>[]} rows
+ * @param {import('../fields/registry.js').FieldTypeRegistry} [fieldTypeRegistry]
+ * @param {Parameters<typeof fromRow>[3]} [options]
+ * @returns {Record<string, unknown>[]}
+ */
+export function fromRows(model, rows, fieldTypeRegistry = defaultFieldTypeRegistry, options = {}) {
+  if (Array.isArray(rows)) return rows.map((row) => fromRow(model, row, fieldTypeRegistry, options));
   const plan = readPlan(model, fieldTypeRegistry);
   const parseJsonText = !options.jsonParsed;
-  const dialect = options.dialect;
-
-  for (let i = 0; i < plan.length; i++) {
-    const { fieldName, columnName, field, typeDef, isJson } = plan[i];
-    if (!(columnName in row)) continue;
-
-    let value = row[columnName];
-    if (value !== null && value !== undefined) {
-      if (isJson && parseJsonText && typeof value === "string") value = JSON.parse(value);
-      if (dialect && typeDef.fromStorage) value = typeDef.fromStorage(field, value, dialect);
-      if (value !== null && value !== undefined) value = typeDef.cast(field, value);
+  const { present, layout } = rowShape(rows.columns, plan, model);
+  // A document's snapshot is taken straight from its row (since 0.3.0): the row's values for the
+  // fields it holds, copied into an array of exactly that size (a driver's row array can be larger
+  // than its values, and nothing else of it is kept). The layout - which field sits where - is
+  // shared by every row of the result. See createEntity() in uow/entity.js.
+  const pending = options.document ? (parseJsonText ? layout.jsonText : layout.jsonParsed) : null;
+  const records = new Array(rows.rows.length);
+  for (let r = 0; r < rows.rows.length; r++) {
+    const row = rows.rows[r];
+    const record = startRecord(options);
+    for (let i = 0; i < present.length; i += 2) {
+      const entry = present[i];
+      record[entry.fieldName] = readValue(entry, row[present[i + 1]], parseJsonText, options.dialect);
     }
-    record[fieldName] = value;
+    if (pending !== null) {
+      const values = new Array(present.length / 2);
+      for (let i = 0; i < present.length; i += 2) values[i / 2] = row[present[i + 1]];
+      attachRowSnapshot(record, values, pending);
+    }
+    records[r] = finishRecord(record, model, options, plan);
   }
+  return records;
+}
 
+// column list -> read plan -> its RowShape. A driver adapter hands back the same column list
+// array for every run of one prepared statement, so this is worked out once per statement.
+const shapesByColumns = new WeakMap();
+
+/**
+ * Where each of `plan`'s fields sits in rows with these `columns` - `present` holds
+ * [plan entry, column index] pairs - and the snapshot layout of a document read from them, with
+ * the two `pending` descriptors attachRowSnapshot() takes (json as text, or parsed).
+ */
+function rowShape(columns, plan, model) {
+  let byPlan = shapesByColumns.get(columns);
+  if (!byPlan) shapesByColumns.set(columns, (byPlan = new WeakMap()));
+  let shape = byPlan.get(plan);
+  if (!shape) {
+    const present = [];
+    for (const entry of plan) {
+      const index = columns.indexOf(entry.columnName);
+      if (index !== -1) present.push(entry, index);
+    }
+    const fields = [];
+    for (let i = 0; i < present.length; i += 2) fields.push(present[i].fieldName);
+    const layout = layoutFor(model, fields);
+    shape = { present, layout: { jsonText: { layout, jsonText: true }, jsonParsed: { layout, jsonText: false } } };
+    byPlan.set(plan, shape);
+  }
+  return shape;
+}
+
+/** A new record: a document from the start when it'll become one (see Document in uow/entity.js). */
+function startRecord(options) {
+  // Giving an object a prototype after creation makes the engine slow on it (since 0.3.0).
+  return options.document ? newDocument() : {};
+}
+
+/**
+ * One stored value as the field's JavaScript value (see fromRow() for the JSON rule).
+ *
+ * Since 0.3.0 the built-in types read the shape their column normally returns directly - a string
+ * for char/text, a whole number for integer, 0/1 for a SQLite boolean, epoch milliseconds for a
+ * SQLite datetime - giving exactly what the type's cast() gives for it; anything else still goes
+ * through fromStorage() and cast(), so results and errors are unchanged. The one check dropped is
+ * json's "is it JSON-serializable" walk over a value just parsed from JSON, which can't fail.
+ * enum, uuid, date, decimal and custom types always take the full path.
+ */
+function readValue(entry, value, parseJsonText, dialect) {
+  if (value === null || value === undefined) return value;
+  switch (entry.kind) {
+    case STRING:
+      if (typeof value === "string") return value;
+      break;
+    case INTEGER:
+      if (typeof value === "number" && Number.isInteger(value)) return value;
+      break;
+    case FLOAT:
+      if (typeof value === "number" && Number.isFinite(value)) return value;
+      break;
+    case BOOLEAN:
+      if (value === 1) return true;
+      if (value === 0) return false;
+      if (typeof value === "boolean") return value;
+      break;
+    case DATETIME:
+      if (typeof value === "number" || value instanceof Date) {
+        const date = typeof value === "number" ? new Date(value) : value;
+        if (!Number.isNaN(date.getTime())) return date;
+      }
+      break;
+    case JSON_VALUE:
+      return parseJsonText && typeof value === "string" ? JSON.parse(value) : value;
+  }
+  const { field, typeDef } = entry;
+  if (entry.isJson && parseJsonText && typeof value === "string") value = JSON.parse(value);
+  if (dialect && typeDef.fromStorage) value = typeDef.fromStorage(field, value, dialect);
+  if (value !== null && value !== undefined) value = typeDef.cast(field, value);
+  return value;
+}
+
+// How readValue() reads each field (see readKind()).
+const GENERIC = 0;
+const STRING = 1;
+const INTEGER = 2;
+const FLOAT = 3;
+const BOOLEAN = 4;
+const DATETIME = 5;
+const JSON_VALUE = 6;
+const BUILT_IN_KINDS = new Map([
+  [charType, STRING],
+  [textType, STRING],
+  [integerType, INTEGER],
+  [floatType, FLOAT],
+  [booleanType, BOOLEAN],
+  [datetimeType, DATETIME],
+  [jsonType, JSON_VALUE],
+]);
+
+/** The built-in type objects themselves only: a custom type registered under "char" is read in full. */
+function readKind(typeDef) {
+  return BUILT_IN_KINDS.get(typeDef) ?? GENERIC;
+}
+
+function finishRecord(record, model, options, plan) {
+  if (!plan.hasComputed && !options.computed) return record;
   if (options.computed) {
     Object.defineProperty(record, PARTIAL, { value: { computed: options.computed }, enumerable: false });
   }
@@ -101,8 +245,12 @@ function readPlan(model, fieldTypeRegistry) {
       field,
       typeDef: fieldTypeRegistry.get(field.type),
       isJson: field.type === "json",
+      kind: readKind(fieldTypeRegistry.get(field.type)),
     }));
     plan.version = fieldTypeRegistry.version;
+    // Whether records of this model get computed getters at all (since 0.3.0: a model without
+    // computed fields skips that step on every row).
+    plan.hasComputed = Object.keys(model.computed ?? {}).length > 0;
     byRegistry.set(fieldTypeRegistry, plan);
   }
   return plan;

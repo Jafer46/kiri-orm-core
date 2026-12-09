@@ -50,12 +50,21 @@ export class UnitOfWork {
 
   #repositoryFor(modelName) {
     const model = this.modelRegistry.getModel(modelName);
-    return { model, repo: new Repository(this.trx ?? this.db, model, this.fieldTypeRegistry, this.modelRegistry) };
+    return {
+      model,
+      repo: new Repository(this.trx ?? this.db, model, this.fieldTypeRegistry, this.modelRegistry, { documents: true }),
+    };
   }
 
   #identityKey(modelName, pkValue) {
     return `${modelName}:${pkValue}`;
   }
+
+  // One handlers object for every document this unit of work tracks (each EntityMeta points at it).
+  #documentHandlers = {
+    save: (e, options) => this.saveEntity(e, options),
+    delete: (e, options) => this.deleteEntity(e, options),
+  };
 
   /**
    * Wraps a freshly-fetched record as a tracked entity, reusing the
@@ -67,10 +76,7 @@ export class UnitOfWork {
    */
   #trackOrReuse(modelName, model, record) {
     const pk = primaryKeyOf(model);
-    const hooks = {
-      save: (e, options) => this.saveEntity(e, options),
-      delete: (e, options) => this.deleteEntity(e, options),
-    };
+    const hooks = this.#documentHandlers;
     // Same rule as the global API's withIdentityMap(): only a row with a primary key value has an
     // identity. Before 0.1.7 a model without a primary key keyed every row as "<model>:undefined",
     // so find() returned the first row's object once per row.

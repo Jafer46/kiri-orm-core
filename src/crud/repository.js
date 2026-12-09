@@ -1,7 +1,7 @@
 import { defaultFieldTypeRegistry } from "../fields/default-registry.js";
 import { prepareWrite, assertPrimaryKeyUntouched } from "./prepare-write.js";
 import { resolveWhere, isEmptyFilter } from "./resolve-where.js";
-import { fromRow, toRow } from "./row-mapping.js";
+import { fromRows, toRow } from "./row-mapping.js";
 import { applyOrderAndPaging } from "./order.js";
 import { compileFastFind, compileFastUpdate, compileFastDelete, runFast } from "./fast-path.js";
 import { ValidationError } from "./errors.js";
@@ -59,11 +59,16 @@ export class Repository {
     model,
     fieldTypeRegistry = defaultFieldTypeRegistry,
     modelRegistry = undefined,
+    { documents = false } = {},
   ) {
     this.db = instrumentConnection(db);
     this.model = model;
     this.fieldTypeRegistry = fieldTypeRegistry;
     this.modelRegistry = modelRegistry;
+    // Internal (since 0.3.0): set by the global API and UnitOfWork, which turn every record this
+    // repository reads into a document - so the records are created ready for that. A bare
+    // Repository keeps returning plain objects.
+    this.documents = documents;
   }
 
   /** The connection to run on: `trx`, else the transaction open in this async flow, else this.db. */
@@ -200,7 +205,8 @@ export class Repository {
     // Most finds are written as SQL directly and reuse a prepared statement (crud/fast-path.js);
     // the rest - and anything that path declines - are built with Knex.
     const fast = compileFastFind(this.db, this.model, filter, plan.columns, options, this.fieldTypeRegistry);
-    let rows = fast ? await runFast(conn, fast) : undefined;
+    let rows = fast ? runFast(conn, fast) : undefined;
+    if (rows instanceof Promise) rows = await rows; // SQLite outside a transaction answers synchronously
     if (rows === undefined) {
       const where = resolveWhere(
         this.model,
@@ -214,10 +220,13 @@ export class Repository {
       if (options.lock !== undefined) query = applyLock(query, conn, this.model.name, options);
       rows = await query;
     }
-    const readOptions = { computed: plan.computed, jsonParsed: isPostgres(this.db), dialect: dialectOfClient(this.db.client) };
-    const records = rows.map((row) =>
-      fromRow(this.model, row, this.fieldTypeRegistry, readOptions),
-    );
+    const readOptions = {
+      computed: plan.computed,
+      jsonParsed: isPostgres(this.db),
+      dialect: dialectOfClient(this.db.client),
+      document: this.documents,
+    };
+    const records = fromRows(this.model, rows, this.fieldTypeRegistry, readOptions);
 
     if (tree.size > 0) {
       await eagerLoad(

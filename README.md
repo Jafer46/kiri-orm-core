@@ -49,8 +49,9 @@ npm install pg               # Postgres
 
 The package is ES-modules only (`import`, not `require`).
 
-**Upgrading from 0.1.x?** 0.2 changes hook arguments and a few defaults: read
-https://kiri-orm.vercel.app/guide/upgrading-0-2 first, and upgrade `@kiri-orm/cli` to 0.2.3 with it.
+**Upgrading from 0.2?** 0.3 is faster with the same API: read
+https://kiri-orm.vercel.app/guide/upgrading-0-3, and upgrade `@kiri-orm/cli` to 0.2.4 with it.
+**From 0.1.x?** Read https://kiri-orm.vercel.app/guide/upgrading-0-2 first: 0.2 changed hook arguments and a few defaults.
 
 ## Quick start
 
@@ -401,6 +402,21 @@ await SalesByCustomer.count();
   metadata rather than dropped, and changing a field's `type` is never auto-migrated.
 - **SQLite and Postgres only.** Other databases are not supported.
 - **Pre-1.0.** The API may still change between minor versions.
+
+## Developing kiri-orm
+
+```bash
+npm test                 # the whole suite, on SQLite (and Postgres when TEST_PG_CONNECTION_STRING is set)
+npm run test:knex        # the same suite with every query built by Knex: both runs must pass
+npm run bench            # this checkout's timings and memory per document
+npm run bench:check      # your uncommitted changes vs the last commit, side by side; exits 1 on a regression
+npm run bench:check -- master   # or vs any branch or commit
+```
+
+Set `KIRI_BENCH_PG=postgres://user@host:port/db` to benchmark Postgres too (in a throwaway schema).
+`bench:check` alternates runs of the two versions on your machine, so compare only on one machine.
+It flags a figure when it's more than 5% worse on SQLite, or 15% on Postgres, and the runs don't
+overlap. `bench/baseline-0.2.0.json` records the 0.2.0 figures on the machine it was measured on.
 
 ## Documentation
 

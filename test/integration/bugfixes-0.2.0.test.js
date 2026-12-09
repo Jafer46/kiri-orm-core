@@ -17,6 +17,7 @@ import {
 import { __resetGlobalStateForTests } from "../../src/global/state.js";
 import { SaveDeletedError } from "../../src/global/errors.js";
 import { eachIsolatedDialect } from "../helpers/isolated-dialects.js";
+import { KNEX_ONLY } from "../helpers/query-path.js";
 
 /**
  * Bugs found in 0.2.0 before it was published, one describe block per bug (numbered as in the
@@ -391,7 +392,7 @@ describe.each(eachIsolatedDialect())("0.2.0 bug fixes - $name", ({ name: dialect
   });
 
   describe("#11 a schema change made elsewhere during a transaction", () => {
-    it("surfaces as SchemaChangedError, which says to retry", () =>
+    it.skipIf(KNEX_ONLY)("surfaces as SchemaChangedError, which says to retry", () =>
       run(async (db, { openAnother }) => {
         if (dialect !== "postgres") return;
         const single = createConnection({ dialect: "postgres", connectionString: db.client.config.connection, pool: { min: 1, max: 1 } });

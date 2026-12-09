@@ -1,4 +1,4 @@
-import { fromRow } from "../crud/row-mapping.js";
+import { fromRows } from "../crud/row-mapping.js";
 import { isPostgres } from "../crud/sequence.js";
 import { dialectOfClient } from "../fields/storage.js";
 import { IN_LIST_CHUNK } from "../crud/chunk.js";
@@ -63,7 +63,7 @@ async function loadOneRelation(db, modelRegistry, model, records, relationName, 
   const table = relatedModel.tableName;
   const windowed = node.limit !== undefined || node.offset !== undefined;
 
-  const toRecords = (rows, plan) => rows.map((row) => fromRow(relatedModel, row, fieldTypeRegistry, { computed: plan.computed, jsonParsed: isPostgres(db), dialect: dialectOfClient(db.client) }));
+  const toRecords = (rows, plan) => fromRows(relatedModel, rows, fieldTypeRegistry, { computed: plan.computed, jsonParsed: isPostgres(db), dialect: dialectOfClient(db.client) });
 
   /** ORDER BY for the related rows: the requested order, then the primary key so ties (and a limit) are deterministic. */
   const orderFor = (prefix) => {
@@ -82,10 +82,12 @@ async function loadOneRelation(db, modelRegistry, model, records, relationName, 
    */
   const read = async (matchColumn, values, ownKey) => {
     const plan = planSelect(relatedModel, node.select, [ownKey, ...nestedKeys]);
-    const rows = await inChunks(values, (chunk) => readChunk(matchColumn, chunk, plan, ownKey));
-    return { hidden: plan.hidden, related: toRecords(rows, plan) };
+    const related = await inChunks(values, (chunk) => readChunk(matchColumn, chunk, plan, ownKey));
+    return { hidden: plan.hidden, related };
   };
-  const readChunk = async (matchColumn, values, plan, ownKey) => {
+  /** The related records for one chunk of parent values (records, not rows: a direct read's rows are arrays). */
+  const readChunk = async (matchColumn, values, plan, ownKey) => toRecords(await readChunkRows(matchColumn, values, plan, ownKey), plan);
+  const readChunkRows = async (matchColumn, values, plan, ownKey) => {
     if (!windowed || values.length === 1) {
       // The plain read (no per-parent window) is a find() on the related model: written directly
       // when it can be (crud/fast-path.js), like any find.

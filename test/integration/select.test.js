@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { KNEX_ONLY } from "../helpers/query-path.js";
 import { eachIsolatedDialect } from "../helpers/isolated-dialects.js";
 import { captureQueries } from "../helpers/sql-capture.js";
 import { makeApi, seed, seedMany, insertRows, SURFACES } from "../helpers/select-fixture.js";
@@ -38,7 +39,7 @@ describe.each(MATRIX)("select - $name", ({ surface, run }) => {
         // A prepared Postgres statement names its columns, so a column another process adds later
         // doesn't change what the statement returns ("cached plan must not change result type").
         const sql = selects(queries)[0].sql;
-        if (/\$1/.test(sql)) expect(sql).toMatch(/^select "id", "author_id", "title", "body", "views", "status", "meta", "published_at" from "post"/);
+        if (/\$1/.test(sql) && !KNEX_ONLY) expect(sql).toMatch(/^select "id", "author_id", "title", "body", "views", "status", "meta", "published_at" from "post"/);
         else expect(sql).toMatch(/\*/);
         expect(keys(result)).toEqual(["authorId", "body", "id", "meta", "publishedAt", "status", "title", "views"]);
       }));

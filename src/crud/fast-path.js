@@ -3,8 +3,9 @@ import { toStorage, DialectValue } from "../fields/storage.js";
 import { parseDomain } from "../domain/parse.js";
 import { castLeafValue, likeToGlob } from "../domain/compile.js";
 import { filterValue } from "../fields/filter-value.js";
-import { SchemaChangedError } from "./errors.js";
 import { resolveOrder } from "./order.js";
+import { driverFor } from "../driver/index.js";
+import { sqliteConnectionNow } from "../dialect/transaction-guard.js";
 
 /**
  * The direct path for find(), findOne(), inserts, and updates / deletes by filter (since 0.2.0).
@@ -19,6 +20,10 @@ import { resolveOrder } from "./order.js";
  *   `createConnection({ preparedStatements: false })` sends unnamed statements instead, for
  *   poolers that don't keep a session per client (pgbouncer in transaction mode).
  *
+ * How a statement runs on each driver - and returns its rows, as arrays - is the driver adapters'
+ * business (src/driver/, since 0.3.0); this file only writes the SQL and runs it on the right
+ * connection.
+ *
  * Everything else still goes through Knex: relation paths in a filter ("author.name"), computed
  * fields, `nulls` ordering, locks, a Knex instance configured with wrapIdentifier /
  * postProcessResponse / debug, any other driver. The compile functions return null for those and
@@ -31,19 +36,16 @@ import { resolveOrder } from "./order.js";
  * tests that count queries see these too.
  */
 
-const SQLITE_STATEMENTS_PER_CONNECTION = 500;
-// Postgres keeps every named statement a session prepared until the session ends, so each pooled
-// connection holds at most this many of ours (since 0.2.0); past it, new SQL runs unnamed.
-export const POSTGRES_STATEMENTS_PER_CONNECTION = 256;
-// The SQL text -> name map is shared by a connection's pool; it starts over past this many.
-const POSTGRES_STATEMENT_NAMES = 2000;
-// A statement this long (a long `in` list) is unlikely to come again: run it without caching it.
-const CACHEABLE_SQL_LENGTH = 4000;
+// Test-only switch (see test/setup.js): every connection behaves as if made with `fastPath: false`, so
+// the whole suite can run on Knex and must give the same results as on the direct path.
+let knexOnlyForTests = false;
+/** @param {boolean} value */
+export function __setKnexOnlyForTests(value) {
+  knexOnlyForTests = value;
+}
 
-/** Per Knex config object (shared by a connection's client and its transactions' clients). */
-const settingsByConfig = new WeakMap();
-let statementSequence = 0;
 let queryUid = 0;
+const settingsByConfig = new WeakMap(); // Knex client config -> settings (or null: the direct path doesn't apply)
 
 /**
  * What the direct path needs to know about a connection, or null when it doesn't apply to it.
@@ -58,17 +60,18 @@ function settingsOf(client) {
   settings = null;
   const name = String(config.client ?? "");
   const driver = name === "better-sqlite3" ? "sqlite" : name === "pg" || name === "postgres" || name === "postgresql" ? "postgres" : null;
-  const plain = !config.wrapIdentifier && !config.postProcessResponse && !config.debug && config.kiriFastPath !== false;
+  const plain =
+    !config.wrapIdentifier && !config.postProcessResponse && !config.debug && config.kiriFastPath !== false && !knexOnlyForTests;
   if (driver && plain) {
     settings = {
       dialect: driver,
+      driver: driverFor(driver),
       lower: config.kiriLower ? "kiri_lower" : "LOWER",
-      named: driver === "postgres" && config.kiriPreparedStatements !== false,
-      names: new Map(), // Postgres: SQL text -> statement name
-      generation: 0, // Postgres: bumped whenever every statement name so far is retired
       nullAsDefault: Boolean(config.useNullAsDefault), // SQLite: what an unset column of a multi-row insert gets
       watching: false,
+      named: false, // Postgres named prepared statements (set by the adapter's state)
     };
+    Object.assign(settings, settings.driver.createState(config));
   }
   settingsByConfig.set(config, settings);
   // Listening needs the connection's own client: a transaction's client is thrown away with it.
@@ -79,24 +82,18 @@ function settingsOf(client) {
 /**
  * A Postgres prepared statement fails ("cached plan must not change result type") once a table it
  * reads changes shape. DDL this connection runs - sync, migrations, a raw ALTER, in a transaction or
- * not - retires every statement name so far; the next find prepares under a new one.
+ * not - tells the driver adapter to retire its statements; the next find prepares new ones.
  */
 function watchSchemaChanges(client, settings) {
   if (typeof client.on !== "function") return;
   settings.watching = true;
   client.on("query", (query) => {
-    if (typeof query?.sql === "string" && DDL.test(query.sql)) retireStatements(settings);
+    if (typeof query?.sql === "string" && DDL.test(query.sql)) settings.driver.forgetStatements(settings);
   });
 }
 
 // DDL, after any leading whitespace and SQL comments.
 const DDL = /^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*(alter|drop|create|comment|truncate)\b/i;
-
-/** Every statement name so far goes out of use; each connection deallocates its own on next use. */
-function retireStatements(settings) {
-  settings.names.clear();
-  settings.generation++;
-}
 
 const quote = (identifier) => (identifier === "*" ? "*" : `"${String(identifier).replace(/"/g, '""')}"`);
 const quoteTable = (name) => String(name).split(".").map(quote).join(".");
@@ -339,106 +336,90 @@ function leafCondition(node, model, names, bindings, settings, registry) {
   }
 }
 
-/** Retired on a Postgres error that means the statement no longer fits the table. */
-const STALE_STATEMENT = new Set(["0A000", "26000", "42703", "42P01"]);
-// Of those, the ones that mean only the cached plan is stale (not a missing table or column).
-const PLAN_CHANGED = new Set(["0A000", "26000"]);
-
 /**
- * Runs a compiled statement on `db` (the connection, or the transaction it resolved to): the rows
- * of a select or an insert ... returning, the number of rows an update or delete changed - or
- * undefined when a cached Postgres statement went stale outside a transaction (it didn't run),
- * in which case the caller runs the query through Knex instead.
+ * Runs a compiled statement on `db` (the connection, or the transaction it resolved to) through the
+ * connection's driver adapter (src/driver/): the rows of a select or an insert ... returning, as
+ * `{ columns, rows }` with each row an array (since 0.3.0; read them with fromRows()), or the
+ * number of rows an update or delete changed - or undefined when the adapter says the statement
+ * didn't run and Knex can run it instead (a stale Postgres statement outside a transaction).
  *
  * @param {import('knex').Knex} db
  * @param {{ sql: string, values: unknown[], settings: object, method: string }} compiled
- * @returns {Promise<Record<string, unknown>[] | number | undefined>}
+ * Returns the result itself, not a Promise, when it ran synchronously (SQLite outside a
+ * transaction, see sqliteConnectionNow()); callers `await` it either way.
+ *
+ * @returns {{ columns: string[], rows: unknown[][] } | number | undefined | Promise<{ columns: string[], rows: unknown[][] } | number | undefined>}
  */
-export async function runFast(db, { sql, values, settings, method }) {
+export function runFast(db, compiled) {
+  const { settings } = compiled;
   const client = db.client;
-  if (db.isTransaction && db.isCompleted?.()) return undefined; // Knex raises its "already complete" error
+  if (db.isTransaction) {
+    if (db.isCompleted?.()) return undefined; // Knex raises its "already complete" error
+  } else if (settings.driver.sync) {
+    // Nobody holds the connection: run on it now, without the pool (see sqliteConnectionNow()).
+    const connection = sqliteConnectionNow(client);
+    if (connection !== null) return runOn(db, client, connection, compiled);
+  }
+  return runPooled(db, client, compiled);
+}
+
+async function runPooled(db, client, compiled) {
   const connection = await client.acquireConnection();
-  const event = {
-    method,
-    options: {},
-    timeout: false,
-    cancelOnTimeout: false,
-    bindings: values,
-    sql,
-    __knexQueryUid: `kiri${++queryUid}`,
-    __knexUid: connection.__knexUid,
-    __knexTxId: connection.__knexTxId,
-  };
   try {
-    client.emit("query", event);
-    let result;
-    try {
-      result = settings.dialect === "sqlite" ? sqliteRun(connection, sql, values) : await postgresRun(connection, sql, values, settings, method);
-    } catch (error) {
-      if (settings.dialect === "postgres" && settings.named && STALE_STATEMENT.has(error?.code)) {
-        retireStatements(settings);
-        if (!db.isTransaction) return undefined; // the statement didn't run: Knex can just run it
-        if (PLAN_CHANGED.has(error.code)) {
-          client.emit("query-error", error, event);
-          throw new SchemaChangedError(
-            "A table this transaction reads was changed by another connection (a migration?) after this connection " +
-              "prepared a query on it, so Postgres aborted the transaction. Nothing in it was committed: retry the " +
-              `whole transaction. (${error.message})`,
-            { cause: error }
-          );
-        }
-      }
-      error.message = `${client.config?.compileSqlOnError === false ? sql : formatSql(client, sql, values, settings.dialect)} - ${error.message}`;
-      client.emit("query-error", error, event);
-      throw error;
-    }
-    client.emit("query-response", result, event, undefined);
-    return result;
+    const result = runOn(db, client, connection, compiled);
+    return compiled.settings.driver.sync ? result : await result;
   } finally {
     client.releaseConnection(connection);
   }
 }
 
-const sqliteStatements = new WeakMap();
-
-function sqliteRun(connection, sql, values) {
-  let statements = sqliteStatements.get(connection);
-  if (!statements) sqliteStatements.set(connection, (statements = new Map()));
-  let statement = statements.get(sql);
-  if (!statement) {
-    statement = connection.prepare(sql);
-    if (sql.length <= CACHEABLE_SQL_LENGTH) {
-      if (statements.size >= SQLITE_STATEMENTS_PER_CONNECTION) statements.delete(statements.keys().next().value);
-      statements.set(sql, statement);
+/** Runs the statement on `connection`: synchronously for a synchronous driver, else a Promise. */
+function runOn(db, client, connection, { sql, values, settings, method }) {
+  const driver = settings.driver;
+  // The query events Knex emits, built only when something listens (the N+1 detector, a logger).
+  const event =
+    client.listenerCount("query") + client.listenerCount("query-response") + client.listenerCount("query-error") > 0
+      ? {
+          method,
+          options: {},
+          timeout: false,
+          cancelOnTimeout: false,
+          bindings: values,
+          sql,
+          __knexQueryUid: `kiri${++queryUid}`,
+          __knexUid: connection.__knexUid,
+          __knexTxId: connection.__knexTxId,
+        }
+      : null;
+  if (event !== null) client.emit("query", event);
+  const context = { settings, method };
+  const done = (result) => {
+    if (event !== null) client.emit("query-response", result.rows ?? result.count, event, undefined);
+    return result.rows ? result : result.count;
+  };
+  const failed = (error) => {
+    let handled;
+    try {
+      handled = driver.handleError(error, { settings, inTransaction: Boolean(db.isTransaction) });
+    } catch (clearer) {
+      if (event !== null) client.emit("query-error", clearer, event);
+      throw clearer;
     }
+    if (handled === "retry") return undefined;
+    error.message = `${client.config?.compileSqlOnError === false ? sql : formatSql(client, sql, values, settings.dialect)} - ${error.message}`;
+    if (event !== null) client.emit("query-error", error, event);
+    throw error;
+  };
+  if (driver.sync) {
+    let result;
+    try {
+      result = driver.run(connection, sql, values, context);
+    } catch (error) {
+      return failed(error);
+    }
+    return done(result);
   }
-  return statement.reader ? statement.all(values) : statement.run(values).changes;
-}
-
-/** pg connection -> { generation, names } - the statements of ours this session has prepared. */
-const preparedByConnection = new WeakMap();
-
-async function postgresRun(connection, sql, values, settings, method) {
-  let query = { text: sql, values };
-  if (settings.named && sql.length <= CACHEABLE_SQL_LENGTH) {
-    let name = settings.names.get(sql);
-    if (!name) {
-      if (settings.names.size >= POSTGRES_STATEMENT_NAMES) retireStatements(settings);
-      settings.names.set(sql, (name = `kiri_${++statementSequence}`));
-    }
-    let held = preparedByConnection.get(connection);
-    if (!held || held.generation !== settings.generation) {
-      // Statements prepared under retired names are never used again: free them on the server.
-      if (held?.names.size) await connection.query("DEALLOCATE ALL").catch(() => {});
-      preparedByConnection.set(connection, (held = { generation: settings.generation, names: new Set() }));
-    }
-    if (held.names.has(name) || held.names.size < POSTGRES_STATEMENTS_PER_CONNECTION) {
-      held.names.add(name);
-      query = { name, text: sql, values };
-    }
-  }
-  const result = await connection.query(query);
-  return method === "update" || method === "del" ? result.rowCount : result.rows;
+  return driver.run(connection, sql, values, context).then(done, failed);
 }
 
 /** The SQL with its values written in, as Knex puts it in an error message. */
