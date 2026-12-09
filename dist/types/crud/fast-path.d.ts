@@ -1,3 +1,5 @@
+/** @param {boolean} value */
+export declare function __setKnexOnlyForTests(value: boolean): void;
 /**
  * The SQL and bound values for a find(), or null when the direct path doesn't handle it (the caller
  * then builds the query with Knex). Throws the errors the Knex path would for a bad filter, order or
@@ -55,18 +57,28 @@ export declare function compileFastDelete(db: any, model: any, filter: any, regi
     method: string;
 } | null;
 /**
- * Runs a compiled statement on `db` (the connection, or the transaction it resolved to): the rows
- * of a select or an insert ... returning, the number of rows an update or delete changed - or
- * undefined when a cached Postgres statement went stale outside a transaction (it didn't run),
- * in which case the caller runs the query through Knex instead.
+ * Runs a compiled statement on `db` (the connection, or the transaction it resolved to) through the
+ * connection's driver adapter (src/driver/): the rows of a select or an insert ... returning, as
+ * `{ columns, rows }` with each row an array (since 0.3.0; read them with fromRows()), or the
+ * number of rows an update or delete changed - or undefined when the adapter says the statement
+ * didn't run and Knex can run it instead (a stale Postgres statement outside a transaction).
  *
  * @param {import('knex').Knex} db
  * @param {{ sql: string, values: unknown[], settings: object, method: string }} compiled
- * @returns {Promise<Record<string, unknown>[] | number | undefined>}
+ * Returns the result itself, not a Promise, when it ran synchronously (SQLite outside a
+ * transaction, see sqliteConnectionNow()); callers `await` it either way.
+ *
+ * @returns {{ columns: string[], rows: unknown[][] } | number | undefined | Promise<{ columns: string[], rows: unknown[][] } | number | undefined>}
  */
-export declare function runFast(db: import('knex').Knex, { sql, values, settings, method }: {
+export declare function runFast(db: import('knex').Knex, compiled: {
     sql: string;
     values: unknown[];
     settings: object;
     method: string;
-}): Promise<Record<string, unknown>[] | number | undefined>;
+}): {
+    columns: string[];
+    rows: unknown[][];
+} | number | undefined | Promise<{
+    columns: string[];
+    rows: unknown[][];
+} | number | undefined>;

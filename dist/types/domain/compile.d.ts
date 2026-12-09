@@ -1,4 +1,10 @@
-export declare function castLeafValue(field: any, fieldName: any, op: any, value: any, fieldTypeRegistry: any): any;
+/**
+ * A leaf's value as bound: cast and in storage form (see filterValue()). `computed` leaves keep the
+ * 0.2.0 conversion: their value goes to the field's search(), not to a column.
+ */
+export declare function castLeafValue(field: any, fieldName: any, op: any, value: any, fieldTypeRegistry: any, { computed }?: {
+    computed?: boolean | undefined;
+}): any;
 /**
  * Compiles a domain array into a function suitable for
  * `queryBuilder.where(compileDomain(model, domain))`. Field names are
@@ -29,5 +35,13 @@ export declare function compileDomain(model: import('../models/define-model.js')
  * @param {import('./parse.js').DomainNode} ast
  */
 export declare function compileParsedDomain(model: any, ast: import('./parse.js').DomainNode, fieldTypeRegistry?: import("../fields/registry.js").FieldTypeRegistry, modelRegistry?: undefined): (qb: import('knex').Knex.QueryBuilder) => void;
-/** A LIKE pattern (% any run, _ one character) as the equivalent GLOB pattern, other characters literal. */
+/**
+ * A `like` / `ilike` pattern in the one form both databases read the same way (since 0.2.0):
+ * `%` is any run of characters, `_` any one, and a backslash makes the next character literal -
+ * `\\%` is a percent sign, `\\\\` a backslash. That is Postgres' rule (its default LIKE escape);
+ * SQLite gets it through likeToGlob() and an explicit `ESCAPE '\\'`. A backslash before any other
+ * character is dropped (`\\t` means `t` on both), and a pattern ending in a lone backslash is refused.
+ */
+export declare function likePattern(pattern: any, fieldName?: string): string;
+/** A LIKE pattern (see likePattern()) as the equivalent GLOB pattern, other characters literal. */
 export declare function likeToGlob(pattern: any): string;

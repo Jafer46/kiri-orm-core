@@ -8,6 +8,20 @@ export declare class TransactionDeadlockError extends Error {
     constructor(message: any);
 }
 /**
+ * The SQLite connection, to use right now without the pool - or null (since 0.3.0).
+ *
+ * better-sqlite3 runs a statement synchronously, so the direct SQL path can take the connection,
+ * run one statement and be done within a single synchronous step: no other code runs in between,
+ * so nothing can interleave with it. That's safe only while nobody holds the connection - no
+ * transaction, no Knex query in flight in another async flow - and this counts exactly that: every
+ * acquire and release on the client goes through instrumentConnection()'s wrappers. Skipping the
+ * pool saves its promises and timers (about 4.5 us of a 16 us findOne).
+ *
+ * @param {import('knex').Knex.Client} client - the base client (not a transaction's)
+ * @returns {object | null}
+ */
+export declare function sqliteConnectionNow(client: import('knex').Knex.Client): object | null;
+/**
  * Instruments a connection's Knex client so transactions follow the code that runs in them.
  * Idempotent; applied by createConnection(), connect() and every Repository.
  *

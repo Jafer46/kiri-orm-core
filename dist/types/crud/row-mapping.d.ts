@@ -40,6 +40,24 @@ export declare function fromRow(model: import('../models/define-model.js').Model
     jsonParsed?: boolean;
 }): Record<string, unknown>;
 /**
+ * fromRow() for every row of a query, in either shape a query returns (since 0.3.0):
+ *
+ * - `{ columns, rows }` from a driver adapter (src/driver/): each row an array, one value per
+ *   column in `columns` order. Which position holds each field is worked out once for the whole
+ *   result, not once per row.
+ * - an array of objects keyed by column name, as Knex returns them.
+ *
+ * @param {import('../models/define-model.js').ModelDescriptor} model
+ * @param {{ columns: string[], rows: unknown[][] } | Record<string, unknown>[]} rows
+ * @param {import('../fields/registry.js').FieldTypeRegistry} [fieldTypeRegistry]
+ * @param {Parameters<typeof fromRow>[3]} [options]
+ * @returns {Record<string, unknown>[]}
+ */
+export declare function fromRows(model: import('../models/define-model.js').ModelDescriptor, rows: {
+    columns: string[];
+    rows: unknown[][];
+} | Record<string, unknown>[], fieldTypeRegistry?: import('../fields/registry.js').FieldTypeRegistry, options?: Parameters<typeof fromRow>[3]): Record<string, unknown>[];
+/**
  * Converts a record keyed by field name into a plain object keyed by
  * column name, ready to hand to Knex's insert()/update(). Assumes
  * values have already been validated/cast by the caller (see

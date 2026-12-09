@@ -25,13 +25,16 @@ export declare class Repository {
     model: import("../models/define-model.js").ModelDescriptor;
     fieldTypeRegistry: import("../fields/registry.js").FieldTypeRegistry;
     modelRegistry: import("../models/registry.js").ModelRegistry | undefined;
+    documents: boolean;
     /**
      * @param {import('knex').Knex} db
      * @param {import('../models/define-model.js').ModelDescriptor} model
      * @param {import('../fields/registry.js').FieldTypeRegistry} [fieldTypeRegistry]
      * @param {import('../models/registry.js').ModelRegistry} [modelRegistry] - required for `with`/`load()`
      */
-    constructor(db: import('knex').Knex, model: import('../models/define-model.js').ModelDescriptor, fieldTypeRegistry?: import('../fields/registry.js').FieldTypeRegistry, modelRegistry?: import('../models/registry.js').ModelRegistry);
+    constructor(db: import('knex').Knex, model: import('../models/define-model.js').ModelDescriptor, fieldTypeRegistry?: import('../fields/registry.js').FieldTypeRegistry, modelRegistry?: import('../models/registry.js').ModelRegistry, { documents }?: {
+        documents?: boolean | undefined;
+    });
     /**
      * Validates `data` against the model (applying defaults for any
      * field not provided), inserts one row, and returns the created

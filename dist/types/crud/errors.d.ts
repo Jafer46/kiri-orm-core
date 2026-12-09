@@ -14,3 +14,13 @@ export declare class ValidationError extends Error {
      */
     constructor(modelName: string, fieldErrors: Record<string, string[]>);
 }
+/**
+ * A prepared statement stopped fitting its table while a transaction was using it (since 0.2.0):
+ * another process changed the table (a migration, say) after this connection prepared a query on it.
+ * Postgres aborts the transaction, so nothing in it can be saved; run the whole transaction again.
+ * Outside a transaction the ORM retries the query on its own. The driver's error is `cause`.
+ */
+export declare class SchemaChangedError extends Error {
+    code: any;
+    constructor(message: any, { cause }?: {});
+}
