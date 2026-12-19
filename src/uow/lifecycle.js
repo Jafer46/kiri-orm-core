@@ -3,7 +3,7 @@ import { assertPrimaryKeyUntouched } from "../crud/prepare-write.js";
 import { SaveDeletedError, StaleDocumentError } from "../global/errors.js";
 import { ValidationError } from "../crud/errors.js";
 import { modelRuleErrors, hasModelRules } from "../crud/rules.js";
-import { versionFieldOf, withOnUpdateValues, VERSION_BUMP, softDeleteFieldOf, generatedFieldsOf } from "../models/managed-fields.js";
+import { versionFieldOf, withOnUpdateValues, VERSION_BUMP, softDeleteFieldOf, generatedFieldsOf, writesPlainly } from "../models/managed-fields.js";
 import { primaryKeyOf } from "../models/primary-key.js";
 import { inTransactionIf } from "../transaction/context.js";
 import { queueAfterCommit, onRollback } from "../transaction/after-commit.js";
@@ -230,7 +230,12 @@ async function saveWithoutHooks(entity, model, modelName, db, write, read, dirty
     if (hasModelRules(model)) {
       await checkModelRules(model, entity, hookContext(db, "update", { isNew: false, changes: { ...dirty }, original: originalValues(entity), model: modelName }));
     }
-    await writeTracked({ entity, model, modelName, conn: db, write, read, dirty });
+    // A model with no onUpdate / version / generated field: the UPDATE and nothing else, as in 0.3.0.
+    if (writesPlainly(model)) {
+      if (!(await write(db, dirty))) throw saveDeletedError(entity, modelName);
+    } else {
+      await writeTracked({ entity, model, modelName, conn: db, write, read, dirty });
+    }
     for (const [key, value] of Object.entries(dirty)) {
       if (!(key in before)) {
         before[key] = originalValue(entity, key); // onUpdate / version: written too, put back on rollback

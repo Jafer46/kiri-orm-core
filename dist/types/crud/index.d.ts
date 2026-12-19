@@ -13,3 +13,4 @@ export { Value, ValueExpression } from "./value.js";
 export { advanceSequence, syncSequence, syncRegistrySequences } from "./sequence.js";
 export { planAggregate } from "./aggregate-spec.js";
 export { runAggregate, buildAggregateQuery, countAggregateGroups } from "./aggregate.js";
+export { sql, isSqlFragment, renderSql } from "./sql.js";

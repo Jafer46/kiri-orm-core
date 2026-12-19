@@ -61,6 +61,17 @@ export class ModelHandle {
     return this.findOne(primaryKeyFilter(this.#model, id, "findById"), options);
   }
 
+  /**
+   * Entities from a hand-written query (since 0.4.0): `query(sql\`select * from post where ...\`, { with })`.
+   * Cast and tracked like find()'s; the SQL runs as written (no default scope or soft delete added).
+   * @param {import('../crud/sql.js').SqlFragment} fragment
+   * @param {{ with?: string[]|object }} [options]
+   * @returns {Promise<Record<string, unknown>[]>}
+   */
+  query(fragment, options = {}) {
+    return this.unitOfWork.query(this.modelName, fragment, options);
+  }
+
   /** True if any row matches (since 0.4.0): one column of at most one row, nothing tracked. */
   async exists(filter = {}, options = {}) {
     return this.#repo.exists(filter, options);

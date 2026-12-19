@@ -7,7 +7,8 @@ export declare function sqliteWritableColumns(db: any, tableName: any): Promise<
  * rebuilding the table, and that rebuild loses track of generated columns ("table has 5 columns but
  * 6 values were supplied"). So on a SQLite table that has generated columns this uses SQLite's own
  * ALTER TABLE ... DROP COLUMN (3.35+; every supported better-sqlite3 bundles a newer one), generated
- * columns first - one may be computed from another being dropped. Everywhere else: Knex, as before.
+ * columns first - one may be computed from another being dropped. Postgres drops through Knex,
+ * generated columns first for the same reason.
  *
  * @param {import('knex').Knex} db
  * @param {string} tableName

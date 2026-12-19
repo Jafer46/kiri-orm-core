@@ -102,6 +102,10 @@ export type Model = {
     find: (filter?: Record<string, unknown> | unknown[], options?: object) => Promise<object[]>;
     findOne: (filter?: Record<string, unknown> | unknown[], options?: object) => Promise<object | null>;
     findById: (id: unknown, options?: object) => Promise<object | null>;
+    query: (fragment: import('../crud/sql.js').SqlFragment, options?: {
+        with?: string[] | object;
+        trx?: object;
+    }) => Promise<object[]>;
     exists: (filter?: Record<string, unknown> | unknown[], options?: {
         trx?: object;
     }) => Promise<boolean>;
@@ -152,6 +156,7 @@ export type Model = {
  * @property {(filter?: Record<string, unknown>|unknown[], options?: object) => Promise<object[]>} find
  * @property {(filter?: Record<string, unknown>|unknown[], options?: object) => Promise<object|null>} findOne
  * @property {(id: unknown, options?: object) => Promise<object|null>} findById
+ * @property {(fragment: import('../crud/sql.js').SqlFragment, options?: { with?: string[]|object, trx?: object }) => Promise<object[]>} query
  * @property {(filter?: Record<string, unknown>|unknown[], options?: { trx?: object }) => Promise<boolean>} exists
  * @property {(field: string, filter?: Record<string, unknown>|unknown[], options?: object) => Promise<unknown[]>} pluck
  * @property {(field: string, filter?: Record<string, unknown>|unknown[], options?: object) => Promise<unknown[]>} distinct

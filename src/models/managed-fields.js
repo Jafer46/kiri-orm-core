@@ -127,6 +127,23 @@ export function onUpdateFieldsOf(model) {
   return list;
 }
 
+const plainWriteCache = new WeakMap();
+
+/**
+ * True when an UPDATE of `model`'s rows writes exactly the data it's given: no `onUpdate` field,
+ * no version, no generated column to read back (cached). A save of such a model - most models -
+ * then takes the same path it took in 0.3.0, without the steps those features need: on SQLite a
+ * save takes a few microseconds, so even small per-save costs show.
+ */
+export function writesPlainly(model) {
+  let plain = plainWriteCache.get(model);
+  if (plain === undefined) {
+    plain = onUpdateFieldsOf(model).length === 0 && versionFieldOf(model) === null && generatedFieldsOf(model).length === 0;
+    plainWriteCache.set(model, plain);
+  }
+  return plain;
+}
+
 /** Adds each `onUpdate` field `data` doesn't set: what a write that changes the row also writes. */
 export function withOnUpdateValues(model, data) {
   const fields = onUpdateFieldsOf(model);

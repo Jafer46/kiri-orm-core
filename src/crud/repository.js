@@ -26,9 +26,10 @@ import { splitValueExpressions } from "./value.js";
 import { translatingErrors } from "./database-errors.js";
 import { instrumentConnection } from "../dialect/transaction-guard.js";
 import { primaryKeyFilter, probeField, assertPluckField, iterateBatches } from "./lookups.js";
-import { versionFieldOf, withOnUpdateValues, VERSION_BUMP, softDeleteFieldOf } from "../models/managed-fields.js";
+import { versionFieldOf, withOnUpdateValues, VERSION_BUMP, softDeleteFieldOf, writesPlainly } from "../models/managed-fields.js";
 import { scopedFilter, scopeOptionsOf } from "./scope.js";
 import { withExactIntegers } from "./exact-integers.js";
+import { assertQueryArgs, runSqlQuery } from "./sql-query.js";
 
 /**
  * What every UPDATE also writes (since 0.4.0): `onUpdate` values (`updatedAt`) the data doesn't
@@ -36,6 +37,7 @@ import { withExactIntegers } from "./exact-integers.js";
  * (with its own check); any other value from a caller is refused.
  */
 function managedUpdateData(model, data) {
+  if (writesPlainly(model)) return data;
   const withValues = withOnUpdateValues(model, data);
   const versionField = versionFieldOf(model);
   if (versionField === null) return withValues;
@@ -380,6 +382,32 @@ export class Repository {
    */
   async findById(id, options = {}) {
     return this.findOne(primaryKeyFilter(this.model, id, "findById"), options);
+  }
+
+  /**
+   * Rows of a hand-written query, read as this model's records (since 0.4.0) - cast as find()
+   * casts them, relations loaded with `with`. The SQL runs exactly as written: default scopes and
+   * soft delete are not added. See crud/sql-query.js.
+   *
+   *   await repo.query(sql`select * from post where views > ${min} order by views desc`, { with: ["author"] });
+   *
+   * @param {import('./sql.js').SqlFragment} fragment - built with the `sql` tag
+   * @param {{ trx?: import('knex').Knex.Transaction, with?: string[]|object }} [options]
+   * @returns {Promise<Record<string, unknown>[]>}
+   */
+  async query(fragment, options = {}) {
+    assertQueryArgs(this.model, fragment, options);
+    return translatingErrors(this.model, () =>
+      runSqlQuery({
+        conn: this.#conn(options.trx),
+        model: this.model,
+        fragment,
+        options,
+        fieldTypeRegistry: this.fieldTypeRegistry,
+        modelRegistry: this.modelRegistry,
+        documents: this.documents,
+      })
+    );
   }
 
   /**

@@ -207,6 +207,21 @@ export declare class Repository {
         with?: string[] | object;
     }): Promise<Record<string, unknown> | null>;
     /**
+     * Rows of a hand-written query, read as this model's records (since 0.4.0) - cast as find()
+     * casts them, relations loaded with `with`. The SQL runs exactly as written: default scopes and
+     * soft delete are not added. See crud/sql-query.js.
+     *
+     *   await repo.query(sql`select * from post where views > ${min} order by views desc`, { with: ["author"] });
+     *
+     * @param {import('./sql.js').SqlFragment} fragment - built with the `sql` tag
+     * @param {{ trx?: import('knex').Knex.Transaction, with?: string[]|object }} [options]
+     * @returns {Promise<Record<string, unknown>[]>}
+     */
+    query(fragment: import('./sql.js').SqlFragment, options?: {
+        trx?: import('knex').Knex.Transaction;
+        with?: string[] | object;
+    }): Promise<Record<string, unknown>[]>;
+    /**
      * True if any row matches `filter` (since 0.4.0): reads one column of at most one row.
      *
      * @param {Record<string, unknown>|unknown[]} [filter]

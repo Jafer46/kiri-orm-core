@@ -135,7 +135,7 @@ export function renderMigrationSource(plan, modelRegistry, options = {}) {
     if (body.length > 0) up.push(...alterWith(model.tableName, body));
     // Column drops through the dropColumns helper (since 0.4.0): safe on SQLite tables with generated columns.
     if (changes.dropFields.length > 0)
-      up.push(`await dropColumns(db, ${json(model.tableName)}, ${json(changes.dropFields.map((d) => d.columnName))});`);
+      up.push(`await dropColumns(db, ${json(model.tableName)}, ${json(generatedFirst(changes.dropFields, (d) => d.field).map((d) => d.columnName))});`);
     up.push(...optionLines(model.tableName, changes, "up"));
   }
   for (const drop of plan.dropModels)
@@ -161,7 +161,7 @@ export function renderMigrationSource(plan, modelRegistry, options = {}) {
     const model = modelRegistry.getModel(modelName);
     down.push(...optionLines(model.tableName, changes, "down"));
     const body = [];
-    for (const drop of changes.dropFields) {
+    for (const drop of generatedLast(changes.dropFields, (d) => d.field)) {
       body.push(
         `buildColumn(table, ${json(drop.columnName)}, ${json(drop.field)}, columnBuilderRegistry);`,
       );
@@ -176,7 +176,7 @@ export function renderMigrationSource(plan, modelRegistry, options = {}) {
     }
     if (body.length > 0) down.push(...alterWith(model.tableName, body));
     if (changes.addFields.length > 0)
-      down.push(`await dropColumns(db, ${json(model.tableName)}, ${json(changes.addFields.map((f) => model.columns[f]))});`);
+      down.push(`await dropColumns(db, ${json(model.tableName)}, ${json(generatedFirst(changes.addFields, (f) => model.fields[f]).map((f) => model.columns[f]))});`);
   }
   for (const { model, fk } of [...keys.creation.deferred].reverse())
     down.push(
@@ -218,4 +218,14 @@ export function renderMigrationSource(plan, modelRegistry, options = {}) {
     `export const meta = ${JSON.stringify(options.meta ?? {}, null, 2)};`,
     ``,
   ].join("\n");
+}
+
+// A generated column reads other columns, and Postgres won't drop a column a generated one reads:
+// drops list generated columns first, re-adds list them last (since 0.4.0). The runner's
+// dropColumns helper orders them too; ordering here also covers the plain-Knex fallback.
+function generatedFirst(items, fieldOf) {
+  return [...items.filter((i) => fieldOf(i)?.generated !== undefined), ...items.filter((i) => fieldOf(i)?.generated === undefined)];
+}
+function generatedLast(items, fieldOf) {
+  return [...items.filter((i) => fieldOf(i)?.generated === undefined), ...items.filter((i) => fieldOf(i)?.generated !== undefined)];
 }

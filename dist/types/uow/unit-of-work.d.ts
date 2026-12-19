@@ -51,6 +51,8 @@ export declare class UnitOfWork {
         limit?: number;
         with?: string[];
     }): Promise<Record<string, unknown>[]>;
+    /** Entities from a hand-written `sql` query (since 0.4.0); see Repository.query(). */
+    query(modelName: any, fragment: any, options?: {}): Promise<any[]>;
     /**
      * @param {string} modelName
      * @param {Record<string, unknown>|unknown[]} [filter]

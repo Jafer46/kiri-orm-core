@@ -206,6 +206,37 @@ describe.each(eachDialect())("field types in migrations and DTOs - $name", ({ co
       expect(Object.keys(await db("gadget").columnInfo()).sort()).toEqual(["id", "n"]);
     }));
 
+  it("a generated column added or dropped together with the columns it reads, both ways (Postgres refuses the wrong order)", () =>
+    withConnection(connect, async (db) => {
+      const define = (fields) => {
+        const registry = new ModelRegistry();
+        registry.define({ name: "person", fields: { id: { type: "integer", required: true }, ...fields } });
+        return registry;
+      };
+      const plain = define({});
+      const full = define({ first: { type: "char" }, last: { type: "char" }, whole: { type: "char", generated: "first || ' ' || last" } });
+      await sync(db, plain);
+      await db("person").insert({ id: 1 });
+
+      // Added together: the rollback drops the generated column before what it reads.
+      const add = generateMigration(await diffSchema(db, full), full);
+      await applyMigration(db, add);
+      await db("person").where({ id: 1 }).update({ first: "Ann", last: "Lee" });
+      expect((await db("person").first()).whole).toBe("Ann Lee");
+      await rollbackMigration(db, add);
+      expect(Object.keys(await db("person").columnInfo()).sort()).toEqual(["id"]);
+
+      // Dropped together: up drops the generated one first, the rollback re-adds it last.
+      await applyMigration(db, add);
+      await sync(db, full); // record the migrated state, as the migration runner does
+      const drop = generateMigration(await diffSchema(db, plain), plain, { allowDestructive: true });
+      await applyMigration(db, drop);
+      expect(Object.keys(await db("person").columnInfo()).sort()).toEqual(["id"]);
+      await rollbackMigration(db, drop);
+      await db("person").where({ id: 1 }).update({ first: "Bo", last: "Ng" });
+      expect((await db("person").first()).whole).toBe("Bo Ng");
+    }));
+
   it("DTOs: bigint as digits, arrays as arrays, generated fields read-only", () => {
     const registry = new ModelRegistry();
     for (const model of MODELS) registry.define(model);

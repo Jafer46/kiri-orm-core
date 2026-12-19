@@ -22,10 +22,12 @@ import { getConnection } from "./connect.js";
 import { state } from "./state.js";
 import { currentIdentityMap } from "./identity-scope.js";
 import { primaryKeyOf } from "../models/primary-key.js";
+import { carryExtras } from "../crud/sql-query.js";
+import { writesPlainly } from "../models/managed-fields.js";
 import { SaveDeletedError } from "./errors.js";
 import { resolveDb } from "../transaction/context.js";
 import { saveEntityLifecycle, deleteEntityLifecycle } from "../uow/lifecycle.js";
-import { BY_ID } from "../crud/scope.js";
+import { BY_ID, isScoped } from "../crud/scope.js";
 import {
   primaryKeyFilter,
   assertUpdateData,
@@ -176,6 +178,7 @@ export function defineMixin(name, definition) {
  * @property {(filter?: Record<string, unknown>|unknown[], options?: object) => Promise<object[]>} find
  * @property {(filter?: Record<string, unknown>|unknown[], options?: object) => Promise<object|null>} findOne
  * @property {(id: unknown, options?: object) => Promise<object|null>} findById
+ * @property {(fragment: import('../crud/sql.js').SqlFragment, options?: { with?: string[]|object, trx?: object }) => Promise<object[]>} query
  * @property {(filter?: Record<string, unknown>|unknown[], options?: { trx?: object }) => Promise<boolean>} exists
  * @property {(field: string, filter?: Record<string, unknown>|unknown[], options?: object) => Promise<unknown[]>} pluck
  * @property {(field: string, filter?: Record<string, unknown>|unknown[], options?: object) => Promise<unknown[]>} distinct
@@ -359,8 +362,15 @@ function getOrCreateModelHandle(name) {
       hooks: state.hooks,
       db: resolveDb(getConnection(), options.trx),
       // The row this document is, by id: scopes don't apply (it was read through them already).
-      write: (conn, changes, guard) => repo().update({ [key]: id, ...guard }, changes, { ...options, ...BY_ID, trx: conn.isTransaction ? conn : options.trx }),
-      read: (conn, field) => repo().pluck(field, { [key]: id }, { ...BY_ID, trx: conn.isTransaction ? conn : options.trx }),
+      // BY_ID only changes anything for a model with scopes or soft delete.
+      write: (conn, changes, guard) =>
+        repo().update(
+          guard === undefined ? { [key]: id } : { [key]: id, ...guard },
+          changes,
+          isScoped(descriptor()) ? { ...options, ...BY_ID, trx: conn.isTransaction ? conn : options.trx } : { ...options, trx: conn.isTransaction ? conn : options.trx }
+        ),
+      // Only a version check or a generated column reads the row back; most models never do.
+      read: writesPlainly(descriptor()) ? undefined : (conn, field) => repo().pluck(field, { [key]: id }, { ...BY_ID, trx: conn.isTransaction ? conn : options.trx }),
     });
   }
 
@@ -483,6 +493,17 @@ function getOrCreateModelHandle(name) {
      */
     async findById(id, options = {}) {
       return handle.findOne(primaryKeyFilter(descriptor(), id, "findById"), options);
+    },
+
+    /**
+     * Documents from a hand-written query (since 0.4.0): `Post.query(sql\`select * from post where ...\`, { with })`.
+     * Cast and tracked like find()'s; the SQL runs as written (no default scope or soft delete added).
+     */
+    async query(fragment, options = {}) {
+      const records = await repo().query(fragment, options);
+      const docs = wrapDocuments(records);
+      for (let i = 0; i < docs.length; i++) carryExtras(records[i], docs[i]);
+      return docs;
     },
 
     /** True if any row matches (since 0.4.0): one column of at most one row, no document built. */

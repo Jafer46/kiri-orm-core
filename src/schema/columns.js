@@ -24,7 +24,8 @@ export async function sqliteWritableColumns(db, tableName) {
  * rebuilding the table, and that rebuild loses track of generated columns ("table has 5 columns but
  * 6 values were supplied"). So on a SQLite table that has generated columns this uses SQLite's own
  * ALTER TABLE ... DROP COLUMN (3.35+; every supported better-sqlite3 bundles a newer one), generated
- * columns first - one may be computed from another being dropped. Everywhere else: Knex, as before.
+ * columns first - one may be computed from another being dropped. Postgres drops through Knex,
+ * generated columns first for the same reason.
  *
  * @param {import('knex').Knex} db
  * @param {string} tableName
@@ -49,7 +50,24 @@ export async function dropColumns(db, tableName, columns) {
       return;
     }
   }
+  if (isSqlite(db)) {
+    await db.schema.alterTable(tableName, (table) => {
+      for (const column of columns) table.dropColumn(column);
+    });
+    return;
+  }
+  // Postgres (since 0.4.0): a column a generated column reads can't be dropped before it, so the
+  // generated ones go first - one statement each, in this order.
+  const generated = new Set(
+    (
+      await db.raw(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND is_generated = 'ALWAYS'",
+        [tableName]
+      )
+    ).rows.map((row) => row.column_name)
+  );
+  const ordered = generated.size === 0 ? columns : [...columns.filter((c) => generated.has(c)), ...columns.filter((c) => !generated.has(c))];
   await db.schema.alterTable(tableName, (table) => {
-    for (const column of columns) table.dropColumn(column);
+    for (const column of ordered) table.dropColumn(column);
   });
 }

@@ -38,6 +38,16 @@ export declare class ModelHandle {
         select?: string[];
         with?: string[] | object;
     }): Promise<Record<string, unknown> | null>;
+    /**
+     * Entities from a hand-written query (since 0.4.0): `query(sql\`select * from post where ...\`, { with })`.
+     * Cast and tracked like find()'s; the SQL runs as written (no default scope or soft delete added).
+     * @param {import('../crud/sql.js').SqlFragment} fragment
+     * @param {{ with?: string[]|object }} [options]
+     * @returns {Promise<Record<string, unknown>[]>}
+     */
+    query(fragment: import('../crud/sql.js').SqlFragment, options?: {
+        with?: string[] | object;
+    }): Promise<Record<string, unknown>[]>;
     /** True if any row matches (since 0.4.0): one column of at most one row, nothing tracked. */
     exists(filter?: {}, options?: {}): Promise<boolean>;
     /** One field's value from every matching row (since 0.4.0); takes `orderBy`, `limit`, `offset`. */

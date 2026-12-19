@@ -8,8 +8,10 @@ import { assertPrimaryKeyUntouched } from "../crud/prepare-write.js";
 import { withPrimaryKey } from "../crud/select.js";
 import { primaryKeyOf } from "../models/primary-key.js";
 import { saveEntityLifecycle, deleteEntityLifecycle } from "./lifecycle.js";
-import { BY_ID } from "../crud/scope.js";
+import { BY_ID, isScoped } from "../crud/scope.js";
 import { resolveDb } from "../transaction/context.js";
+import { carryExtras } from "../crud/sql-query.js";
+import { writesPlainly } from "../models/managed-fields.js";
 
 /**
  * Ties together identity-mapped loading, dirty-tracked saving, and
@@ -106,6 +108,13 @@ export class UnitOfWork {
     // A tracked entity needs its primary key to save, delete and be found in the identity map.
     const records = await repo.find(filter, withPrimaryKey(model, options));
     return records.map((record) => this.#trackOrReuse(modelName, model, record));
+  }
+
+  /** Entities from a hand-written `sql` query (since 0.4.0); see Repository.query(). */
+  async query(modelName, fragment, options = {}) {
+    const { model, repo } = this.#repositoryFor(modelName);
+    const records = await repo.query(fragment, options);
+    return records.map((record) => carryExtras(record, this.#trackOrReuse(modelName, model, record)));
   }
 
   /**
@@ -229,8 +238,15 @@ export class UnitOfWork {
       modelName,
       hooks: this.hooks,
       db: resolveDb(this.db, options.trx ?? this.trx),
-      write: (conn, changes, guard) => repo.update({ [pk]: id, ...guard }, changes, { ...options, ...BY_ID, trx: conn.isTransaction ? conn : options.trx }),
-      read: (conn, field) => repo.pluck(field, { [pk]: id }, { ...BY_ID, trx: conn.isTransaction ? conn : options.trx }),
+      // BY_ID only changes anything for a model with scopes or soft delete.
+      write: (conn, changes, guard) =>
+        repo.update(
+          guard === undefined ? { [pk]: id } : { [pk]: id, ...guard },
+          changes,
+          isScoped(model) ? { ...options, ...BY_ID, trx: conn.isTransaction ? conn : options.trx } : { ...options, trx: conn.isTransaction ? conn : options.trx }
+        ),
+      // Only a version check or a generated column reads the row back; most models never do.
+      read: writesPlainly(model) ? undefined : (conn, field) => repo.pluck(field, { [pk]: id }, { ...BY_ID, trx: conn.isTransaction ? conn : options.trx }),
     });
   }
 

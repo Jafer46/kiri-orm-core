@@ -66,8 +66,13 @@ function operatorsOf(model, key, value) {
  */
 export function objectFilterNeedsDomain(model, filter) {
   if (!filter || Array.isArray(filter)) return false;
-  for (const [key, value] of Object.entries(filter)) {
-    if (key.includes(".") || operatorsOf(model, key, value) !== null) return true;
+  // Runs on every filtered call, a document's save by id included: no allocation, and a plain value
+  // (the usual case) is settled without looking further.
+  for (const key in filter) {
+    if (!Object.prototype.hasOwnProperty.call(filter, key)) continue;
+    if (key.includes(".")) return true;
+    const value = filter[key];
+    if (value !== null && typeof value === "object" && operatorsOf(model, key, value) !== null) return true;
   }
   return false;
 }
