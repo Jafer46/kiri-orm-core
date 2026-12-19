@@ -1,6 +1,6 @@
 {
   "name": "@kiri-orm/core",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "A JavaScript ORM for SQLite and Postgres, built on Knex: models defined at runtime, migrations, relations, aggregates and hooks - no code generation.",
   "type": "module",
   "main": "./src/index.js",
