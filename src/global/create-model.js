@@ -578,6 +578,7 @@ function getOrCreateModelHandle(name) {
       return paginateWith(
         {
           modelName: name,
+          model: descriptor(),
           count: (f, o) => handle.count(f, o),
           find: (f, o) => handle.find(f, o),
         },

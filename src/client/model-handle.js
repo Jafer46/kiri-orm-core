@@ -205,7 +205,7 @@ export class ModelHandle {
    */
   paginate(filter = {}, options = {}) {
     return paginateWith(
-      { modelName: this.modelName, count: (f) => this.count(f), find: (f, o) => this.find(f, o) },
+      { modelName: this.modelName, model: this.#model, count: (f) => this.count(f), find: (f, o) => this.find(f, o) },
       filter,
       options
     );

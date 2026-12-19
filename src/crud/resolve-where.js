@@ -1,5 +1,6 @@
 import { mapFilterToColumns } from "./map-filter.js";
 import { compileDomain } from "../domain/compile.js";
+import { objectFilterNeedsDomain, objectFilterToDomain } from "../domain/object-filter.js";
 
 /**
  * Resolves a `Repository` filter into whatever Knex's `.where()`
@@ -23,9 +24,12 @@ export function resolveWhere(model, filter, fieldTypeRegistry, modelRegistry) {
   // column for. If it names one, express the whole filter as the equivalent
   // domain (`{ a: 1, fullName: "x" }` -> [["a","=",1], ["fullName","=","x"]])
   // so the computed field's search() can translate its part.
-  if (model.computed && Object.keys(filter).some((key) => Object.prototype.hasOwnProperty.call(model.computed, key))) {
-    const domain = Object.entries(filter).map(([field, value]) => [field, "=", value]);
-    return compileDomain(model, domain, fieldTypeRegistry, modelRegistry);
+  // Operators ({ amount: { gt: 100 } }) and paths ("author.name") are a domain too (since 0.4.0).
+  if (
+    objectFilterNeedsDomain(model, filter) ||
+    (model.computed && Object.keys(filter).some((key) => Object.prototype.hasOwnProperty.call(model.computed, key)))
+  ) {
+    return compileDomain(model, objectFilterToDomain(model, filter, modelRegistry), fieldTypeRegistry, modelRegistry);
   }
   return mapFilterToColumns(model, filter, fieldTypeRegistry);
 }

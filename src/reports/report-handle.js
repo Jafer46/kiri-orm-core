@@ -1,6 +1,7 @@
 import { ValidationError } from "../crud/errors.js";
 import { buildAggregateQuery, countAggregateGroups, runAggregate } from "../crud/aggregate.js";
 import { filterToAst } from "../crud/aggregate-filter.js";
+import { objectFilterToDomain } from "../domain/object-filter.js";
 import { planAggregate } from "../crud/aggregate-spec.js";
 import { defaultFieldTypeRegistry } from "../fields/default-registry.js";
 import { toAggregateOptions } from "./define-report.js";
@@ -91,7 +92,7 @@ export class ReportHandle {
     const computed = Object.entries(descriptor.fields).filter(([, f]) => f.kind === "computed");
     const computedNames = new Set(computed.map(([name]) => name));
 
-    checkFilterFields(filterToAst(filter), descriptor, computedNames, model);
+    checkFilterFields(filterToAst(filter, model, registry), descriptor, computedNames, model);
     const orderBy = options.orderBy ?? descriptor.orderBy;
     for (const entry of orderEntries(orderBy)) {
       if (computedNames.has(entry)) {
@@ -105,7 +106,7 @@ export class ReportHandle {
     const ctx = {
       db: resolveDb(this.#env.db(), options.trx),
       model,
-      filter: [...toTerms(descriptor.where), ...toTerms(filter)],
+      filter: [...toTerms(model, descriptor.where, registry), ...toTerms(model, filter, registry)],
       options: { ...this.#prepared.aggregateOptions, orderBy, limit: options.limit, offset: options.offset },
       fieldTypeRegistry,
       modelRegistry: registry,
@@ -128,7 +129,7 @@ export class ReportHandle {
     const aggregateOptions = toAggregateOptions(descriptor);
     try {
       planAggregate(model, { ...aggregateOptions, orderBy: descriptor.orderBy }, registry);
-      filterToAst(descriptor.where); // the report's own `where` must at least parse
+      filterToAst(descriptor.where, model, registry); // the report's own `where` must at least parse
     } catch (error) {
       if (error instanceof ValidationError) {
         const detail = Object.entries(error.fieldErrors).map(([option, messages]) => `${option}: ${messages.join("; ")}`).join(" | ");
@@ -142,9 +143,9 @@ export class ReportHandle {
 }
 
 /** A filter written as an object or an array, as an array of conditions (so two can be ANDed by concatenation). */
-function toTerms(filter) {
+function toTerms(model, filter, modelRegistry) {
   if (Array.isArray(filter)) return filter;
-  return Object.entries(filter ?? {}).map(([field, value]) => [field, "=", value]);
+  return objectFilterToDomain(model, filter, modelRegistry);
 }
 
 function orderEntries(orderBy) {

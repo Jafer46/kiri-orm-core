@@ -104,7 +104,7 @@ describe.each(eachIsolatedDialect())("0.2.0 consistency - $name", ({ name: diale
   });
 
   describe("NULL ordering", () => {
-    it("NULLs sort where the database puts them by default; `nulls` gives the same order on both", () =>
+    it("NULLs sort last ascending and first descending on both databases (since 0.4.0); `nulls` overrides", () =>
       run(async (db) => {
         useGlobal(db);
         const { User } = models();
@@ -115,9 +115,10 @@ describe.each(eachIsolatedDialect())("0.2.0 consistency - $name", ({ name: diale
           { id: 3, email: "c", score: 1 },
         ]);
         const ids = async (orderBy) => (await User.find({}, { orderBy })).map((u) => u.id);
-        // Native: SQLite sorts NULL as the smallest value, Postgres as the largest.
-        expect(await ids("score")).toEqual(dialect === "sqlite" ? [2, 3, 1] : [3, 1, 2]);
-        expect(await ids("-score")).toEqual(dialect === "sqlite" ? [1, 3, 2] : [2, 1, 3]);
+        // The default (before 0.4.0, SQLite sorted NULL as the smallest value and Postgres as the largest).
+        expect(await ids("score")).toEqual([3, 1, 2]);
+        expect(await ids("-score")).toEqual([2, 1, 3]);
+        expect(await User.pluck("score", {}, { orderBy: "score" })).toEqual([1, 2, null]);
         // Asked for: the same on both.
         expect(await ids([["score", "asc", "last"]])).toEqual([3, 1, 2]);
         expect(await ids([["score", "asc", "first"]])).toEqual([2, 3, 1]);
@@ -133,12 +134,20 @@ describe.each(eachIsolatedDialect())("0.2.0 consistency - $name", ({ name: diale
         await syncModels();
         const sqls = [];
         db.on("query", (q) => sqls.push(q));
-        await Post.find({}, { orderBy: "-views", limit: 10 });
+        // Both directions, the default NULL placement and an explicit one: written as SQLite's own
+        // NULLS FIRST/LAST, which still reads the index in order.
+        for (const orderBy of ["-views", "views", [["views", "asc", "first"]], [["views", "desc", "last"]]]) {
+          await Post.find({}, { orderBy, limit: 10 });
+        }
         db.removeAllListeners("query");
-        const q = sqls.find((x) => /order by/i.test(x.sql));
-        const plan = (await db.raw(`EXPLAIN QUERY PLAN ${q.sql}`, q.bindings)).map((r) => r.detail).join(" | ");
-        expect(plan).not.toMatch(/TEMP B-TREE FOR ORDER BY/);
-        expect(plan).toMatch(/INDEX/);
+        const ordered = sqls.filter((x) => /order by/i.test(x.sql));
+        expect(ordered).toHaveLength(4);
+        for (const q of ordered) {
+          const plan = (await db.raw(`EXPLAIN QUERY PLAN ${q.sql}`, q.bindings)).map((r) => r.detail).join(" | ");
+          expect(plan).not.toMatch(/TEMP B-TREE FOR ORDER BY/);
+          expect(plan).toMatch(/INDEX/);
+        }
+        expect(ordered[1].sql).toMatch(/nulls last/i);
       }));
   });
 });

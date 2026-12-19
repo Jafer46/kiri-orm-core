@@ -72,15 +72,23 @@ export declare function applyOrderAndPaging(query: any, model: any, { orderBy, l
     orderBy: any;
 }): import('knex').Knex.QueryBuilder;
 /**
- * The `nulls` argument for Knex's orderBy(), or undefined when the database already sorts NULLs that
- * way, or the column can't hold any (required fields, primary keys). On SQLite Knex emulates it with
- * an `(col is null)` sort key, which keeps SQLite from using an index for the ORDER BY - so it is
- * only added where NULLs can actually appear.
+ * Where NULLs sort (since 0.4.0, the same on both databases): `nulls` if given, else last ascending
+ * and first descending - Postgres' own order. Returns the SQL to append after the direction
+ * (" nulls last" / " nulls first"), or "" when the database already sorts NULLs that way or the
+ * column can't hold any (required fields, primary keys), so Postgres statements stay as they were.
+ *
+ * Both databases write it natively. SQLite (3.30+, which every supported better-sqlite3 bundles)
+ * still reads an index in order with NULLS LAST; Knex's own emulation on SQLite, an extra
+ * `(col IS NULL)` sort key, made it sort the whole table instead (11 ms vs 7 µs for 20 of 300,000
+ * rows) - which is why 0.2.0 had left the order to each database.
+ *
+ * @param {"sqlite"|"postgres"|string} dialect
+ * @param {object|null} field - the field definition, or null for the primary key
+ * @param {"asc"|"desc"} direction
+ * @param {"first"|"last"} [nulls]
  */
-export declare function nullsClause(query: any, field: any, direction: any, nulls: any): any;
-/**
- * query.orderBy(column, direction) with a NULLS FIRST/LAST rule. Not Knex's own `nulls` argument on
- * SQLite: there Knex replaces the column's ordering with the `(col is null)` key alone, so rows come
- * back sorted by nullness only. SQLite gets both keys explicitly; Postgres its native clause.
- */
-export declare function orderWithNulls(query: any, column: any, direction: any, nulls: any): any;
+export declare function nullsSql(dialect: "sqlite" | "postgres" | string, field: object | null, direction: "asc" | "desc", nulls?: "first" | "last"): string;
+/** The dialect of a Knex query builder or connection, as nullsSql() takes it. */
+export declare function dialectOfQuery(query: any): "postgres" | "sqlite";
+/** query.orderBy(column, direction), with the NULL placement nullsSql() gives (written natively). */
+export declare function orderColumn(query: any, column: any, direction: any, field: any, nulls: any): any;

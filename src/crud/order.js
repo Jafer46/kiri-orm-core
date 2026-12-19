@@ -85,11 +85,8 @@ export function parseOrderBy(orderBy, fail) {
     if (nulls !== undefined && nulls !== "first" && nulls !== "last") {
       fail(`orderBy nulls must be "first" or "last" (got ${JSON.stringify(nulls)})`);
     }
-    // NULLs sort where the database puts them unless `nulls` says otherwise: Postgres last
-    // ascending / first descending, SQLite the reverse. A fixed rule would be the non-native one
-    // on one of the two, and that order can't be read from an index: on SQLite a sorted, LIMITed
-    // read of a nullable indexed column became a full sort (63x slower in a load test). So
-    // consistency is opt-in (since 0.2.0): ["dueAt", "asc", "last"].
+    // Where NULLs go when `nulls` isn't given: last ascending, first descending, on both databases
+    // (since 0.4.0; before, each database's own order - SQLite's is the reverse). See nullsSql().
     result.push(nulls === undefined ? { field, direction } : { field, direction, nulls });
   }
   return result;
@@ -148,7 +145,7 @@ export function applyOrderAndPaging(query, model, { orderBy, limit, offset }) {
 
   // The primary key never holds NULL: no clause for it.
   for (const { field, direction, nulls } of order) {
-    query = orderWithNulls(query, model.columns[field], direction, nullsClause(query, field === key ? null : model.fields[field], direction, nulls));
+    query = orderColumn(query, model.columns[field], direction, field === key ? null : model.fields[field], nulls);
   }
   if (limit !== undefined) query = query.limit(limit);
   if (offset !== undefined && offset > 0) query = query.offset(offset); // OFFSET 0 is a no-op; leave it out
@@ -156,27 +153,36 @@ export function applyOrderAndPaging(query, model, { orderBy, limit, offset }) {
 }
 
 /**
- * The `nulls` argument for Knex's orderBy(), or undefined when the database already sorts NULLs that
- * way, or the column can't hold any (required fields, primary keys). On SQLite Knex emulates it with
- * an `(col is null)` sort key, which keeps SQLite from using an index for the ORDER BY - so it is
- * only added where NULLs can actually appear.
+ * Where NULLs sort (since 0.4.0, the same on both databases): `nulls` if given, else last ascending
+ * and first descending - Postgres' own order. Returns the SQL to append after the direction
+ * (" nulls last" / " nulls first"), or "" when the database already sorts NULLs that way or the
+ * column can't hold any (required fields, primary keys), so Postgres statements stay as they were.
+ *
+ * Both databases write it natively. SQLite (3.30+, which every supported better-sqlite3 bundles)
+ * still reads an index in order with NULLS LAST; Knex's own emulation on SQLite, an extra
+ * `(col IS NULL)` sort key, made it sort the whole table instead (11 ms vs 7 µs for 20 of 300,000
+ * rows) - which is why 0.2.0 had left the order to each database.
+ *
+ * @param {"sqlite"|"postgres"|string} dialect
+ * @param {object|null} field - the field definition, or null for the primary key
+ * @param {"asc"|"desc"} direction
+ * @param {"first"|"last"} [nulls]
  */
-export function nullsClause(query, field, direction, nulls) {
-  if (!nulls || !field || field.required || field.primaryKey) return undefined;
-  const client = String(query.client?.config?.client ?? "");
-  const databaseDefault = client.includes("sqlite") ? (direction === "asc" ? "first" : "last") : direction === "asc" ? "last" : "first";
-  return nulls === databaseDefault ? undefined : nulls;
+export function nullsSql(dialect, field, direction, nulls) {
+  if (!field || field.required || field.primaryKey) return "";
+  const wanted = nulls ?? (direction === "asc" ? "last" : "first");
+  const native = dialect === "sqlite" ? (direction === "asc" ? "first" : "last") : direction === "asc" ? "last" : "first";
+  return wanted === native ? "" : ` nulls ${wanted}`;
 }
 
-/**
- * query.orderBy(column, direction) with a NULLS FIRST/LAST rule. Not Knex's own `nulls` argument on
- * SQLite: there Knex replaces the column's ordering with the `(col is null)` key alone, so rows come
- * back sorted by nullness only. SQLite gets both keys explicitly; Postgres its native clause.
- */
-export function orderWithNulls(query, column, direction, nulls) {
-  if (!nulls) return query.orderBy(column, direction);
-  if (String(query.client?.config?.client ?? "").includes("sqlite")) {
-    return query.orderByRaw(`(?? IS NULL) ${nulls === "last" ? "ASC" : "DESC"}`, [column]).orderBy(column, direction);
-  }
-  return query.orderBy(column, direction, nulls);
+/** The dialect of a Knex query builder or connection, as nullsSql() takes it. */
+export function dialectOfQuery(query) {
+  return String(query.client?.config?.client ?? "").includes("sqlite") ? "sqlite" : "postgres";
+}
+
+/** query.orderBy(column, direction), with the NULL placement nullsSql() gives (written natively). */
+export function orderColumn(query, column, direction, field, nulls) {
+  const clause = nullsSql(dialectOfQuery(query), field, direction, nulls);
+  if (!clause) return query.orderBy(column, direction);
+  return query.orderByRaw(`?? ${direction}${clause}`, [column]);
 }

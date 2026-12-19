@@ -2,7 +2,7 @@
  * Turns the filter into an AST (a plain-object filter becomes `[field = value]` terms).
  * @param {Record<string, unknown>|unknown[]|undefined|null} filter
  */
-export declare function filterToAst(filter: Record<string, unknown> | unknown[] | undefined | null): import("../domain/parse.js").DomainNode;
+export declare function filterToAst(filter: Record<string, unknown> | unknown[] | undefined | null, model: any, modelRegistry: any): import("../domain/parse.js").DomainNode;
 /** True if a plain-object filter names one of the result's own columns (so it can't be a simple column filter). */
 export declare function mentionsResultColumn(filter: any, plan: any): boolean;
 /**

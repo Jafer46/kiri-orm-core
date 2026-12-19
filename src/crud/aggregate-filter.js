@@ -1,3 +1,4 @@
+import { objectFilterToDomain } from "../domain/object-filter.js";
 import { parseDomain } from "../domain/parse.js";
 import { castValue } from "../fields/cast-value.js";
 import { ValidationError } from "./errors.js";
@@ -34,8 +35,10 @@ const HAVING_OPERATORS = new Set(["=", "!=", ">", ">=", "<", "<=", "in", "not in
  * Turns the filter into an AST (a plain-object filter becomes `[field = value]` terms).
  * @param {Record<string, unknown>|unknown[]|undefined|null} filter
  */
-export function filterToAst(filter) {
+export function filterToAst(filter, model, modelRegistry) {
   if (Array.isArray(filter)) return parseDomain(filter);
+  // Operators in an object filter (since 0.4.0) - on fields and on aggregates alike: { revenue: { gt: 1000 } }.
+  if (model) return parseDomain(objectFilterToDomain(model, filter, modelRegistry));
   return parseDomain(Object.entries(filter ?? {}).map(([field, value]) => [field, "=", value]));
 }
 

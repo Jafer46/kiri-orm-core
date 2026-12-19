@@ -1,6 +1,10 @@
 import { DomainSyntaxError } from "./errors.js";
 
-export const DOMAIN_OPERATORS = ["=", "!=", ">", ">=", "<", "<=", "in", "not in", "like", "ilike"];
+export const DOMAIN_OPERATORS = [
+  "=", "!=", ">", ">=", "<", "<=", "in", "not in", "like", "ilike",
+  // since 0.4.0
+  "between", "not like", "not ilike", "has", "has none", "contains",
+];
 
 const PREFIX_TO_NODE_TYPE = { "&": "and", "|": "or" };
 

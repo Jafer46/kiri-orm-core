@@ -59,7 +59,7 @@ describe.each(MATRIX)("paginate - $name", ({ surface, run }) => {
 
   it("no matches: total 0, no pages", () =>
     setup(async ({ post }) => {
-      expect(await post.paginate({ status: "nope" })).toEqual({ items: [], page: 1, perPage: 20, total: 0, pageCount: 0, hasNext: false, hasPrevious: false });
+      expect(await post.paginate({ status: "nope" })).toEqual({ items: [], page: 1, perPage: 20, total: 0, pageCount: 0, hasNext: false, hasPrevious: false, nextCursor: null });
     }));
 
   it("pages through ties without losing or repeating a row (the primary key is the tiebreaker)", () =>

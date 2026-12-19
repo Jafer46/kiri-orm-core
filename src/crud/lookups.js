@@ -3,6 +3,7 @@ import { ValueExpression } from "./value.js";
 import { UniqueViolationError } from "./database-errors.js";
 import { assertPrimaryKeyUntouched } from "./prepare-write.js";
 import { primaryKeyOf } from "../models/primary-key.js";
+import { objectFilterToDomain, usesOperators } from "../domain/object-filter.js";
 
 /**
  * Shared by the global API, `client.models` and Repository (since 0.4.0): findById, exists,
@@ -93,8 +94,9 @@ export function prepareFindOrCreate(model, where, defaults) {
     throw new TypeError(`findOrCreate() on "${model.name}": \`defaults\` must be an object of field values`);
   }
   const errors = {};
-  for (const key of Object.keys(where)) {
+  for (const [key, value] of Object.entries(where)) {
     if (!(key in model.fields)) errors[key] = [`unknown field "${key}" on model "${model.name}"`];
+    else if (usesOperators(model, key, value)) errors[key] = ["findOrCreate() looks up exact values (it creates the row from them), not operators"];
   }
   for (const key of Object.keys(defaults ?? {})) {
     if (key in where) errors[key] = ["is in both the lookup and `defaults`: put it in one of them"];
@@ -186,7 +188,7 @@ export async function* iterateBatches({ model, filter = {}, options = {}, find }
   let last;
   while (remaining > 0) {
     const size = Math.min(batchSize, remaining);
-    const page = last === undefined ? filter : after(filter, key, last);
+    const page = last === undefined ? filter : after(model, filter, key, last);
     const batch = await find(page, { ...findOptions, orderBy: key, limit: size });
     if (batch.length === 0) return;
     remaining -= batch.length;
@@ -197,8 +199,8 @@ export async function* iterateBatches({ model, filter = {}, options = {}, find }
 }
 
 /** `filter` AND `key > last`, as a domain; an object filter becomes its equivalent domain. */
-function after(filter, key, last) {
+function after(model, filter, key, last) {
   const condition = [key, ">", last];
   if (Array.isArray(filter)) return filter.length === 0 ? [condition] : [filter, condition];
-  return [...Object.entries(filter ?? {}).map(([field, value]) => [field, "=", value]), condition];
+  return [...objectFilterToDomain(model, filter), condition];
 }

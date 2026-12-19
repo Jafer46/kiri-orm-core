@@ -2,7 +2,8 @@ import { fromRows } from "../crud/row-mapping.js";
 import { isPostgres } from "../crud/sequence.js";
 import { dialectOfClient } from "../fields/storage.js";
 import { IN_LIST_CHUNK } from "../crud/chunk.js";
-import { nullsClause, orderWithNulls } from "../crud/order.js";
+import { orderColumn, nullsSql, dialectOfQuery } from "../crud/order.js";
+import { objectFilterToDomain } from "../domain/object-filter.js";
 import { chunkArray } from "../crud/insert-many.js";
 import { planSelect, stripHidden } from "../crud/select.js";
 import { RelationError } from "./errors.js";
@@ -92,7 +93,7 @@ async function loadOneRelation(db, modelRegistry, model, records, relationName, 
       // The plain read (no per-parent window) is a find() on the related model: written directly
       // when it can be (crud/fast-path.js), like any find.
       const order = orderFor("").map((o) => [relatedModelField(o.column), o.direction, o.nulls]);
-      const filter = [[ownKey, "in", values], ...(node.where === undefined ? [] : [asDomain(node.where)])];
+      const filter = [[ownKey, "in", values], ...(node.where === undefined ? [] : [asDomain(relatedModel, node.where, modelRegistry)])];
       const paging = windowed ? { limit: node.limit, offset: node.offset } : {};
       const fast = compileFastFind(db, relatedModel, filter, plan.columns, { orderBy: order, ...paging }, fieldTypeRegistry);
       const rows = fast ? await runFast(db, fast) : undefined;
@@ -104,14 +105,14 @@ async function loadOneRelation(db, modelRegistry, model, records, relationName, 
     let rows;
     if (windowed && values.length > 1) {
       const order = orderFor("");
-      const orderBy = order.map((o) => `?? ${o.direction === "desc" ? "DESC" : "ASC"}`).join(", ");
+      const orderBy = order.map((o) => `?? ${o.direction === "desc" ? "DESC" : "ASC"}${nullsSql(dialectOfQuery(db), o.field, o.direction, o.nulls)}`).join(", ");
       const inner = query
         .select(plan.columns ?? `${table}.*`)
         .select(db.raw(`row_number() OVER (PARTITION BY ?? ORDER BY ${orderBy}) AS ??`, [matchColumn, ...order.map((o) => o.column), RANK]));
       rows = await rankWindow(db, inner, plan.columns, node);
     } else {
       if (plan.columns) query = query.select(plan.columns);
-      for (const { column, direction, nulls, field } of orderFor("")) query = orderWithNulls(query, column, direction, nullsClause(query, field, direction, nulls));
+      for (const { column, direction, nulls, field } of orderFor("")) query = orderColumn(query, column, direction, field, nulls);
       // One parent: a limit per parent is just a LIMIT, no window function needed (since 0.2.0).
       if (windowed) {
         if (node.limit !== undefined) query = query.limit(node.limit);
@@ -196,11 +197,11 @@ async function loadOneRelation(db, modelRegistry, model, records, relationName, 
           .select(plan.columns ? plan.columns.map((c) => `t.${c}`) : "t.*");
 
         if (windowed && chunk.length > 1) {
-          const orderBy = order.map((o) => `?? ${o.direction === "desc" ? "DESC" : "ASC"}`).join(", ");
+          const orderBy = order.map((o) => `?? ${o.direction === "desc" ? "DESC" : "ASC"}${nullsSql(dialectOfQuery(db), o.field, o.direction, o.nulls)}`).join(", ");
           query = query.select(db.raw(`row_number() OVER (PARTITION BY ?? ORDER BY ${orderBy}) AS ??`, [`pv.${relation.foreignKey}`, ...order.map((o) => o.column), RANK]));
           return rankWindow(db, query, plan.columns ? [...plan.columns.map((c) => c), PARENT] : null, node, PARENT);
         }
-        for (const { column, direction, nulls, field } of order) query = orderWithNulls(query, column, direction, nullsClause(query, field, direction, nulls));
+        for (const { column, direction, nulls, field } of order) query = orderColumn(query, column, direction, field, nulls);
         if (windowed) {
           // One parent: the per-parent limit is a plain LIMIT.
           if (node.limit !== undefined) query = query.limit(node.limit);
@@ -244,9 +245,9 @@ async function rankWindow(db, inner, columns, node, extraColumn = null) {
   return outer.orderBy(RANK);
 }
 
-/** A `where` of a `with` entry as a domain (a plain object is equality on each of its fields). */
-function asDomain(where) {
-  return Array.isArray(where) ? where : Object.entries(where).map(([field, value]) => [field, "=", value]);
+/** A `where` of a `with` entry as a domain (an object filter as its domain, operators included). */
+function asDomain(model, where, modelRegistry) {
+  return Array.isArray(where) ? where : objectFilterToDomain(model, where, modelRegistry);
 }
 
 function uniqueDefined(values) {

@@ -1,11 +1,13 @@
 import { castValue } from "../fields/cast-value.js";
 import { toStorage, DialectValue } from "../fields/storage.js";
 import { parseDomain } from "../domain/parse.js";
+import { objectFilterNeedsDomain, objectFilterToDomain } from "../domain/object-filter.js";
 import { castLeafValue, likeToGlob } from "../domain/compile.js";
 import { filterValue } from "../fields/filter-value.js";
-import { resolveOrder } from "./order.js";
+import { resolveOrder, nullsSql } from "./order.js";
 import { driverFor } from "../driver/index.js";
 import { sqliteConnectionNow } from "../dialect/transaction-guard.js";
+import { primaryKeyOf } from "../models/primary-key.js";
 
 /**
  * The direct path for find(), findOne(), inserts, and updates / deletes by filter (since 0.2.0).
@@ -25,7 +27,7 @@ import { sqliteConnectionNow } from "../dialect/transaction-guard.js";
  * connection.
  *
  * Everything else still goes through Knex: relation paths in a filter ("author.name"), computed
- * fields, `nulls` ordering, locks, a Knex instance configured with wrapIdentifier /
+ * fields, locks, a Knex instance configured with wrapIdentifier /
  * postProcessResponse / debug, any other driver. The compile functions return null for those and
  * the caller builds the query with Knex as before.
  *
@@ -172,10 +174,11 @@ export function compileFastFind(baseDb, model, filter, columns, options, registr
     const where = condition(filter, model, names, bindings, settings, registry);
 
     const order = resolveOrder(model, options);
+    const key = primaryKeyOf(model);
     let orderSql = "";
     for (const { field, direction, nulls } of order) {
-      if (nulls !== undefined) return null; // NULLS FIRST/LAST: Knex's path (orderWithNulls)
-      orderSql += `${orderSql ? ", " : " order by "}${names.columns[field]} ${direction}`;
+      const placement = nullsSql(settings.dialect, field === key ? null : model.fields[field], direction, nulls);
+      orderSql += `${orderSql ? ", " : " order by "}${names.columns[field]} ${direction}${placement}`;
     }
 
     // Postgres prepared statements name every column: a column added to the table later (a
@@ -267,7 +270,10 @@ export function compileFastDelete(db, model, filter, registry) {
 }
 
 function condition(filter, model, names, bindings, settings, registry) {
-  return Array.isArray(filter) ? domainCondition(filter, model, names, bindings, settings, registry) : objectCondition(filter ?? {}, model, names, bindings, registry);
+  if (Array.isArray(filter)) return domainCondition(filter, model, names, bindings, settings, registry);
+  // An object with operators is its domain (since 0.4.0); a path in it ("author.name") is declined there.
+  if (objectFilterNeedsDomain(model, filter)) return domainCondition(objectFilterToDomain(model, filter), model, names, bindings, settings, registry);
+  return objectCondition(filter ?? {}, model, names, bindings, registry);
 }
 
 /** `{ field: value, ... }`: equality on stored fields, ANDed (null is IS NULL). */
@@ -331,6 +337,13 @@ function leafCondition(node, model, names, bindings, settings, registry) {
       return settings.dialect === "sqlite" ? `${column} GLOB ${bindings.add(likeToGlob(value))}` : `${column} like ${bindings.add(value)}`;
     case "ilike":
       return settings.dialect === "postgres" ? `${column} ILIKE ${bindings.add(value)}` : `${settings.lower}(${column}) LIKE ${settings.lower}(${bindings.add(value)}) ESCAPE '\\'`;
+    // since 0.4.0 - the same SQL as the Knex path's handlers (domain/compile.js)
+    case "between":
+      return `${column} between ${bindings.add(value[0])} and ${bindings.add(value[1])}`;
+    case "not like":
+      return settings.dialect === "sqlite" ? `${column} NOT GLOB ${bindings.add(likeToGlob(value))}` : `${column} NOT LIKE ${bindings.add(value)}`;
+    case "not ilike":
+      return settings.dialect === "postgres" ? `${column} NOT ILIKE ${bindings.add(value)}` : `${settings.lower}(${column}) NOT LIKE ${settings.lower}(${bindings.add(value)}) ESCAPE '\\'`;
     default:
       throw UNSUPPORTED;
   }

@@ -332,7 +332,7 @@ describe.skipIf(KNEX_ONLY).each(dialects)("find() written as SQL directly - %s",
       expect(seen.map((s) => s[0])).toContain("error");
     }));
 
-  it("declines what it doesn't write: relation paths, computed fields, NULLS ordering, locks", () => {
+  it("declines what it doesn't write: relation paths, computed fields, locks", () => {
     const registry = new ModelRegistry();
     registry.define({ name: "owner", fields: { id: { type: "integer" }, name: { type: "char" } } });
     const model = registry.define({
@@ -347,7 +347,9 @@ describe.skipIf(KNEX_ONLY).each(dialects)("find() written as SQL directly - %s",
     expect(compile([["owner.name", "=", "x"]])).toBeNull();
     expect(compile([["loud", "=", "X"]])).toBeNull();
     expect(compile({ loud: "X" })).toBeNull();
-    expect(compile({}, { orderBy: [["title", "asc", "last"]] })).toBeNull();
+    // NULL placement is written directly since 0.4.0, as each database's own NULLS FIRST/LAST.
+    expect(compile({}, { orderBy: [["title", "asc", "first"]] }).sql).toMatch(dialect === "sqlite" ? /"title" asc, "id" asc/ : /"title" asc nulls first/);
+    expect(compile({}, { orderBy: "title" }).sql).toMatch(dialect === "sqlite" ? /"title" asc nulls last/ : /"title" asc, "id"/);
     expect(compile({}, { lock: "update" })).toBeNull();
     expect(compile({ title: undefined })).toBeNull();
     const custom = { client: { config: { client: "pg", wrapIdentifier: (v) => v } } };

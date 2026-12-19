@@ -505,6 +505,7 @@ export class Repository {
     return paginateWith(
       {
         modelName: this.model.name,
+        model: this.model,
         count: (f, o) => this.count(f, o),
         find: (f, o) => this.find(f, o),
       },

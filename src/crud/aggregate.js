@@ -147,7 +147,7 @@ export function buildAggregateQuery({ db, model, filter = {}, options = {}, fiel
   let whereClause;
   let havingAst = null;
   if (Array.isArray(filter) || mentionsResultColumn(filter, plan)) {
-    const split = splitFilter(model, filterToAst(filter), plan);
+    const split = splitFilter(model, filterToAst(filter, model, modelRegistry), plan);
     whereClause = compileParsedDomain(model, split.where, fieldTypeRegistry, modelRegistry);
     havingAst = split.having;
   } else {

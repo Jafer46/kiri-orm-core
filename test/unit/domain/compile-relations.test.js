@@ -62,21 +62,21 @@ describe("compileDomain - relation traversal (verified snapshots)", () => {
   it("hasMany: compiles to a subquery matching the related table's foreign key", () => {
     const registry = buildRegistry();
     expect(sql(registry, "order", [["items.productId", "=", 5]])).toBe(
-      "select * from `order` where (`id` in (select `order_id` from `order_item` where (`product_id` = 5)))"
+      "select * from `order` where (`id` in (select `order_id` from `order_item` where (`product_id` = 5) and `order_id` is not null))"
     );
   });
 
   it("belongsToMany: compiles to two nested subqueries (pivot, then related)", () => {
     const registry = buildRegistry();
     expect(sql(registry, "order", [["tags.name", "=", "urgent"]])).toBe(
-      "select * from `order` where (`id` in (select `order_id` from `order_tag` where `tag_id` in (select `id` from `tag` where (`name` = 'urgent'))))"
+      "select * from `order` where (`id` in (select `order_id` from `order_tag` where `order_id` is not null and `tag_id` in (select `id` from `tag` where (`name` = 'urgent'))))"
     );
   });
 
   it("supports arbitrary depth: order -> items -> product", () => {
     const registry = buildRegistry();
     expect(sql(registry, "order", [["items.product.name", "=", "Widget"]])).toBe(
-      "select * from `order` where (`id` in (select `order_id` from `order_item` where (`product_id` in (select `id` from `product` where (`name` = 'Widget')))))"
+      "select * from `order` where (`id` in (select `order_id` from `order_item` where (`product_id` in (select `id` from `product` where (`name` = 'Widget'))) and `order_id` is not null))"
     );
   });
 
