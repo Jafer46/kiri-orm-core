@@ -6,6 +6,7 @@ import { compileHaving, filterToAst, mentionsResultColumn, splitFilter } from ".
 import { resolveWhere } from "./resolve-where.js";
 import { fromStorage, dialectOfClient } from "../fields/storage.js";
 import { isScoped, scopeTerms } from "./scope.js";
+import { exactIntegersOn } from "./exact-integers.js";
 import { objectFilterToDomain } from "../domain/object-filter.js";
 
 const filterToDomainTerms = (model, filter, modelRegistry) => objectFilterToDomain(model, filter ?? {}, modelRegistry);
@@ -169,6 +170,8 @@ export function buildAggregateQuery({ db, model, filter = {}, options = {}, fiel
 
   // ---- assemble -----------------------------------------------------------------------------------
   const hasRelations = toOneJoins.length > 0 || manySubqueries.size > 0;
+  // Exact integers when a bigint may be read: the model's, or a joined model's (a group key, min/max).
+  const exact = exactIntegersOn(db, model, ...toOneJoins.map((j) => j.model), ...[...manySubqueries.values()].map((s) => s.many.to));
   let query = hasRelations
     ? db.from(db(base).where(whereClause).as(base)) // the filtered rows, named like the table so qualified refs resolve
     : db(base).where(whereClause);
@@ -207,6 +210,7 @@ export function buildAggregateQuery({ db, model, filter = {}, options = {}, fiel
     if (plan.offset !== undefined && plan.offset > 0) query = query.offset(plan.offset);
   }
 
+  if (exact) query = query.options({ safeIntegers: true });
   return { query, plan };
 }
 
@@ -276,8 +280,11 @@ const toNumber = (value) => (value === null || value === undefined ? null : Numb
 function mapRow(plan, row, fieldTypeRegistry, dialect) {
   const result = {};
   // A stored value back to the field's own type (decimal: SQLite's scaled integer to "12.50").
-  const asField = (def, value) =>
-    value === null || value === undefined ? null : castValue(def, fromStorage(def, value, dialect, fieldTypeRegistry), fieldTypeRegistry);
+  const asField = (def, value) => {
+    if (value === null || value === undefined) return null;
+    if (typeof value === "bigint" && def.type !== "bigint") value = Number(value); // read with exact integers
+    return castValue(def, fromStorage(def, value, dialect, fieldTypeRegistry), fieldTypeRegistry);
+  };
   for (const key of plan.keys) {
     const value = row[key.alias];
     if (key.kind === "bucket") result[key.alias] = parseBucket(value);
@@ -292,7 +299,11 @@ function mapRow(plan, row, fieldTypeRegistry, dialect) {
         break;
       case "sum":
         // A sum of decimals stays an exact decimal string (SQLite sums the scaled integers exactly).
-        result[aggregate.alias] = aggregate.def?.type === "decimal" ? asField(aggregate.def, value) : toNumber(value);
+        // A sum of bigints stays an exact BigInt (since 0.4.0): Postgres returns it as numeric text.
+        result[aggregate.alias] =
+          aggregate.def?.type === "decimal" ? asField(aggregate.def, value)
+          : aggregate.def?.type === "bigint" ? (value === null || value === undefined ? null : BigInt(typeof value === "bigint" ? value : String(value).split(".")[0]))
+          : toNumber(value);
         break;
       case "avg":
         // An average is rarely a whole number of cents: always a number (on SQLite, unscaled).

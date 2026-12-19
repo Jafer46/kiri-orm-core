@@ -35,8 +35,8 @@ import { resolvePath } from "./aggregate-paths.js";
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const FUNCTIONS = ["count", "countDistinct", "sum", "avg", "min", "max"];
-const NUMERIC_TYPES = new Set(["integer", "float", "decimal"]);
-const COMPARABLE_TYPES = new Set(["integer", "float", "decimal", "date", "datetime", "char", "text", "enum"]); // min / max
+const NUMERIC_TYPES = new Set(["integer", "float", "decimal", "bigint"]);
+const COMPARABLE_TYPES = new Set(["integer", "float", "decimal", "date", "datetime", "char", "text", "enum", "bigint", "time"]); // min / max
 const DATE_TYPES = new Set(["date", "datetime"]);
 const GROUP_OPTION_KEYS = new Set(["field", "bucket", "as"]);
 

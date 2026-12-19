@@ -30,6 +30,6 @@ export type FieldDescriptor = {
  * @param {import('./registry.js').FieldTypeRegistry} [registry]
  * @returns {Readonly<FieldDescriptor>}
  */
-export declare function defineField(options: Partial<FieldDescriptor> & {
-    type: string;
-}, registry?: import('./registry.js').FieldTypeRegistry): Readonly<FieldDescriptor>;
+/** Field types a generated column may have (since 0.4.0). */
+export declare const GENERATED_TYPES: string[];
+export declare function defineField(options: any, registry?: import("./registry.js").FieldTypeRegistry): any;

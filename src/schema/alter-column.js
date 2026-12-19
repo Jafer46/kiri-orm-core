@@ -1,3 +1,4 @@
+import { sqliteWritableColumns } from "./columns.js";
 import { buildColumn, storedDefault as storedColumnDefault } from "./build-column.js";
 import { defaultColumnBuilderRegistry } from "./default-column-builders.js";
 
@@ -164,7 +165,9 @@ async function rebuildSqliteColumn(db, tableName, columnName, to, registry) {
 
     const temp = `_kiri_alter_${tableName}`;
     await conn.raw(`create table ${quote(temp)} (${parts.join(", ")})${tableRow.sql.slice(close + 1)}`);
-    await conn.raw(`insert into ${quote(temp)} select * from ${quote(tableName)}`);
+    // Only stored columns are copied: a generated one is computed again by the new table (since 0.4.0).
+    const copied = (await sqliteWritableColumns(conn, tableName)).map(quote).join(", ");
+    await conn.raw(`insert into ${quote(temp)} (${copied}) select ${copied} from ${quote(tableName)}`);
     await conn.raw(`drop table ${quote(tableName)}`);
     await conn.raw(`alter table ${quote(temp)} rename to ${quote(tableName)}`);
     for (const sql of [...indexes, ...triggers]) await conn.raw(sql);

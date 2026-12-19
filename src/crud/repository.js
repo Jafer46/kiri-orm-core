@@ -28,6 +28,7 @@ import { instrumentConnection } from "../dialect/transaction-guard.js";
 import { primaryKeyFilter, probeField, assertPluckField, iterateBatches } from "./lookups.js";
 import { versionFieldOf, withOnUpdateValues, VERSION_BUMP, softDeleteFieldOf } from "../models/managed-fields.js";
 import { scopedFilter, scopeOptionsOf } from "./scope.js";
+import { withExactIntegers } from "./exact-integers.js";
 
 /**
  * What every UPDATE also writes (since 0.4.0): `onUpdate` values (`updatedAt`) the data doesn't
@@ -234,7 +235,7 @@ export class Repository {
         this.fieldTypeRegistry,
         this.modelRegistry,
       );
-      let query = conn(this.model.tableName).where(where);
+      let query = withExactIntegers(conn(this.model.tableName).where(where), conn, this.model);
       if (plan.columns) query = query.select(plan.columns);
       query = applyOrderAndPaging(query, this.model, options);
       if (options.lock !== undefined) query = applyLock(query, conn, this.model.name, options);

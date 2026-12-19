@@ -17,7 +17,7 @@ export declare function originalValues(entity: any): {};
 /** One as-loaded value (e.g. the primary key a save/delete targets). */
 export declare function originalValue(entity: any, fieldName: any): any;
 /** Whether `fieldName` still holds its as-loaded (last saved) value. */
-export declare function isFieldClean(entity: any, fieldName: any): boolean;
+export declare function isFieldClean(entity: any, fieldName: any): any;
 /**
  * Undoes, in memory, a save() whose transaction rolled back (since 0.2.0): each saved field goes
  * back to `before` - its value in the database again - both as the document's value and as its
@@ -98,6 +98,12 @@ declare class Document {
     static names(doc: any): any;
     get save(): (options: any) => any;
     get delete(): (options: any) => any;
+    /**
+     * JSON.stringify(doc) (since 0.4.0): JSON can't hold a BigInt, so a document of a model with a
+     * bigint field writes those values as text ("12345678901234567890"). Any other document is
+     * written exactly as before - this returns the document itself.
+     */
+    toJSON(): {};
     /**
      * Brings a soft-deleted document back (since 0.4.0): clears its deletion time and saves - an
      * ordinary save of its row by id, so update hooks, validation, `updatedAt` and the version check

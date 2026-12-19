@@ -1,5 +1,7 @@
 /** The model definition with the fields its `timestamps` / `version` options add. */
 export declare function expandManagedFields(def: any): any;
+/** The model's generated fields (computed by the database), usually none. */
+export declare function generatedFieldsOf(model: any): any;
 /** The model's soft-delete field name (`deletedAt`), or null. */
 export declare function softDeleteFieldOf(model: any): any;
 /** The model's version field name, or null. */

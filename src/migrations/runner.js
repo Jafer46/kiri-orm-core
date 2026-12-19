@@ -1,3 +1,4 @@
+import { dropColumns } from "../schema/columns.js";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -92,7 +93,7 @@ export async function getMigrationStatus(db, dir) {
 }
 
 function helpers(options) {
-  return { buildColumn, alterColumn, columnBuilderRegistry: options.columnBuilderRegistry ?? defaultColumnBuilderRegistry };
+  return { buildColumn, alterColumn, dropColumns, columnBuilderRegistry: options.columnBuilderRegistry ?? defaultColumnBuilderRegistry };
 }
 
 /**

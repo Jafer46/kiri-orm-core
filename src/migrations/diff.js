@@ -234,7 +234,10 @@ export async function diffSchema(db, modelRegistry, options = {}) {
     const compareField = (previousRow, fieldName) => {
       const field = model.fields[fieldName];
       const previous = parseFieldOptions(previousRow.options) ?? {};
-      const typeName = (f, type) => (type === "decimal" ? `decimal(${f.precision ?? 15},${f.scale ?? 2})` : type);
+      const typeName = (f, type) => {
+        const base = type === "decimal" ? `decimal(${f.precision ?? 15},${f.scale ?? 2})` : type === "array" ? `array(${f.of})` : type;
+        return f?.generated === undefined ? base : `${base} generated ${JSON.stringify(f.generated)}`; // since 0.4.0
+      };
       const from = typeName(previous, previousRow.type);
       const to = typeName(field, field.type);
       if (from !== to) {

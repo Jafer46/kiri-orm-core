@@ -26,6 +26,9 @@ import { defaultFieldTypeRegistry } from "./default-registry.js";
  * @param {import('./registry.js').FieldTypeRegistry} [registry]
  * @returns {Readonly<FieldDescriptor>}
  */
+/** Field types a generated column may have (since 0.4.0). */
+export const GENERATED_TYPES = ["char", "text", "integer", "float", "boolean"];
+
 export function defineField(options, registry = defaultFieldTypeRegistry) {
   if (!options || typeof options !== "object") {
     throw new InvalidFieldDefinitionError("Field definition must be an object");
@@ -61,6 +64,21 @@ export function defineField(options, registry = defaultFieldTypeRegistry) {
   if (options.version !== undefined && options.version !== false) {
     if (options.version !== true || options.type !== "integer") {
       throw new InvalidFieldDefinitionError("`version: true` marks an integer field kiri keeps for optimistic locking (use the model's `version` option)");
+    }
+  }
+
+  // A column the database computes (since 0.4.0): read-only in kiri. See schema/build-column.js.
+  if (options.generated !== undefined) {
+    const g = options.generated;
+    const valid = typeof g === "string" ? g.trim() !== "" : g && typeof g === "object" && typeof g.sqlite === "string" && typeof g.postgres === "string";
+    if (!valid) throw new InvalidFieldDefinitionError("`generated` must be a SQL expression, or { sqlite, postgres } with one for each database");
+    if (!GENERATED_TYPES.includes(options.type)) {
+      throw new InvalidFieldDefinitionError(`\`generated\` works on ${GENERATED_TYPES.join(", ")} fields (got ${options.type})`);
+    }
+    for (const key of ["default", "onUpdate", "validate", "required", "version", "softDelete"]) {
+      if (options[key] !== undefined && options[key] !== false) {
+        throw new InvalidFieldDefinitionError(`a generated field gets its value from the database, so it can't have \`${key}\``);
+      }
     }
   }
 

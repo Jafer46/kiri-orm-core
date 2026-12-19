@@ -2,6 +2,7 @@ import { defaultColumnBuilderRegistry } from "../schema/default-column-builders.
 import { buildColumn } from "../schema/build-column.js";
 import { addForeignKey } from "../schema/foreign-keys.js";
 import { alterColumn } from "../schema/alter-column.js";
+import { dropColumns } from "../schema/columns.js";
 import { addConstraint, dropConstraint } from "../models/constraints.js";
 import { constraintList } from "../meta/upsert.js";
 import { planMigrationForeignKeys } from "./foreign-keys-plan.js";
@@ -105,10 +106,8 @@ export function generateMigration(plan, modelRegistry, options = {}) {
           buildColumn(table, model.columns[fieldName], model.fields[fieldName], columnBuilderRegistry);
         }
         for (const fk of keys.added[modelName] ?? []) addForeignKey(table, fk);
-        for (const drop of changes.dropFields) {
-          table.dropColumn(drop.columnName);
-        }
       });
+      await dropColumns(db, model.tableName, changes.dropFields.map((drop) => drop.columnName));
       await applyOptionChanges(db, model.tableName, changes, "up", columnBuilderRegistry);
     }
 
@@ -135,9 +134,6 @@ export function generateMigration(plan, modelRegistry, options = {}) {
           buildColumn(table, drop.columnName, drop.field, columnBuilderRegistry);
         }
         for (const fk of keys.added[modelName] ?? []) table.dropForeign(fk.column);
-        for (const fieldName of changes.addFields) {
-          table.dropColumn(model.columns[fieldName]);
-        }
         for (const rename of changes.columnRenames) {
           table.renameColumn(rename.toColumn, rename.fromColumn);
         }
@@ -145,6 +141,8 @@ export function generateMigration(plan, modelRegistry, options = {}) {
           table.renameColumn(rename.toColumn, rename.fromColumn);
         }
       });
+      // Added columns go after the table's other changes are undone (generated columns, see schema/columns.js).
+      await dropColumns(db, model.tableName, changes.addFields.map((fieldName) => model.columns[fieldName]));
     }
 
     for (const { model, fk } of [...keys.creation.deferred].reverse()) {

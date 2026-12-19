@@ -1,4 +1,5 @@
 import { prepareWrite } from "./prepare-write.js";
+import { withExactIntegers } from "./exact-integers.js";
 import { modelRuleErrors, hasModelRules } from "./rules.js";
 import { versionFieldOf, onUpdateFieldsOf, softDeleteFieldOf } from "../models/managed-fields.js";
 import { ValidationError } from "./errors.js";
@@ -115,7 +116,7 @@ export async function upsertRecords(runtime, model, dataList, options = {}) {
       query = updateFields === null ? query.ignore() : query.merge(mergeSet(db, model, updateFields));
       // Never update a soft-deleted row (since 0.4.0): it comes back below as not written, and is refused.
       if (updateFields !== null && softField !== null) query = query.whereNull(`${model.tableName}.${model.columns[softField]}`);
-      const returned = await (postgres ? query.returning(["*", db.raw("(xmax = 0) as ??", [INSERTED])]) : query.returning("*"));
+      const returned = await (postgres ? query.returning(["*", db.raw("(xmax = 0) as ??", [INSERTED])]) : withExactIntegers(query.returning("*"), db, model));
       for (const row of returned) {
         const inserted = postgres ? Boolean(row[INSERTED]) : null;
         const record = fromRow(model, row, fieldTypeRegistry, readOptions);
@@ -229,7 +230,7 @@ async function readByKeys(db, model, conflict, rows, readOptions, fieldTypeRegis
       columns.length === 1
         ? db(model.tableName).whereIn(columns[0], chunk.map((r) => storageValue(r.values, conflict[0])))
         : db(model.tableName).whereIn(columns, chunk.map((r) => conflict.map((f) => storageValue(r.values, f))));
-    for (const row of await query) found.push(fromRow(model, row, fieldTypeRegistry, readOptions));
+    for (const row of await withExactIntegers(query, db, model)) found.push(fromRow(model, row, fieldTypeRegistry, readOptions));
   }
   return found;
 

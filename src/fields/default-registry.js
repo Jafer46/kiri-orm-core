@@ -10,6 +10,10 @@ import { jsonType } from "./types/json.js";
 import { enumType } from "./types/enum.js";
 import { uuidType } from "./types/uuid.js";
 import { decimalType } from "./types/decimal.js";
+import { bigintType } from "./types/bigint.js";
+import { timeType } from "./types/time.js";
+import { binaryType } from "./types/binary.js";
+import { arrayType } from "./types/array.js";
 
 /**
  * The registry used by defineField()/validateValue()/castValue() when
@@ -30,7 +34,12 @@ export function createDefaultFieldTypeRegistry() {
     .register(jsonType)
     .register(enumType)
     .register(uuidType)
-    .register(decimalType);
+    .register(decimalType)
+    // since 0.4.0
+    .register(bigintType)
+    .register(timeType)
+    .register(binaryType)
+    .register(arrayType);
   return registry;
 }
 

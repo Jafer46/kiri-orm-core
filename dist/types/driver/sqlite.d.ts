@@ -4,7 +4,7 @@ export declare const sqliteDriver: {
     createState(): {};
     forgetStatements(): void;
     handleError(): undefined;
-    run(connection: any, sql: any, values: any): {
+    run(connection: any, sql: any, values: any, context: any): {
         columns: any;
         rows: any;
         count?: undefined;

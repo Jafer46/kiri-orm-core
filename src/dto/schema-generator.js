@@ -21,7 +21,7 @@ function isExposed(field) {
 }
 
 function isWritable(field) {
-  return field.writable !== false;
+  return field.writable !== false && field.generated === undefined; // a generated column is the database's (since 0.4.0)
 }
 
 /**
@@ -93,7 +93,8 @@ export function generateReadSchema(model) {
 
   for (const [fieldName, field] of Object.entries(model.fields)) {
     if (!isExposed(field)) continue;
-    properties[fieldName] = fieldToJsonSchema(field);
+    // A generated column is read like any field, but only the database writes it (since 0.4.0).
+    properties[fieldName] = field.generated === undefined ? fieldToJsonSchema(field) : { ...fieldToJsonSchema(field), readOnly: true };
     if (field.required) required.push(fieldName);
   }
   // Computed fields are part of what a read returns, but can never be written,

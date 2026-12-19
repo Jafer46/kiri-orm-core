@@ -37,6 +37,7 @@ export declare function compileFastInsert(db: import('knex').Knex, model: object
     values: any[];
     settings: any;
     method: string;
+    exact: any;
 } | null;
 /**
  * UPDATE ... SET ... WHERE, returning the number of rows changed, or null for Knex. `row` is in

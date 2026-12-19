@@ -1,4 +1,5 @@
 import { softDeleteFieldOf } from "../models/managed-fields.js";
+import { needsExactIntegers } from "../crud/exact-integers.js";
 import { defineComputedGetters } from "../fields/computed-access.js";
 import { PARTIAL } from "../crud/row-mapping.js";
 import { expandSelect } from "../crud/select.js";
@@ -37,7 +38,9 @@ const isDateField = (field) => field.type === "date" || field.type === "datetime
 export function toSnapshot(value, field) {
   if (value === null || value === undefined) return value;
   if (value instanceof Date && isDateField(field)) return value.getTime();
-  if (field.type === "json") {
+  // since 0.4.0: an array like json (its JSON text), bytes as a copy - both can be edited in place
+  if (field.type === "binary" && Buffer.isBuffer(value)) return Buffer.from(value);
+  if (field.type === "json" || field.type === "array") {
     try {
       return JSON.stringify(value);
     } catch {
@@ -53,7 +56,8 @@ function fromSnapshot(stored, field) {
   if (stored instanceof ByReference) return stored.value;
   if (field.type === "datetime" && typeof stored === "number") return new Date(stored);
   if (field.type === "date" && typeof stored === "number") return new Date(stored);
-  if (field.type === "json" && typeof stored === "string") return JSON.parse(stored);
+  if ((field.type === "json" || field.type === "array") && typeof stored === "string") return JSON.parse(stored);
+  if (field.type === "binary" && Buffer.isBuffer(stored)) return Buffer.from(stored);
   return stored;
 }
 
@@ -63,7 +67,8 @@ function equalsSnapshot(value, stored, field) {
   if (isDateField(field) && (value instanceof Date || typeof stored === "number")) {
     return (value instanceof Date ? value.getTime() : value) === stored;
   }
-  if (field.type === "json") {
+  if (field.type === "binary") return Buffer.isBuffer(value) && Buffer.isBuffer(stored) && value.equals(stored);
+  if (field.type === "json" || field.type === "array") {
     let text;
     try {
       text = JSON.stringify(value);
@@ -186,7 +191,7 @@ function compactSnapshot(values, layout, record, model, jsonText) {
     // Date or json value pg parsed) is exactly what the snapshot must not share.
     if (raw === null || raw === undefined || (raw === record[fields[k]] && typeof raw !== "object")) continue;
     const field = model.fields[fields[k]];
-    if (field.type === "json" && jsonText && typeof raw === "string") continue;
+    if ((field.type === "json" || field.type === "array") && jsonText && typeof raw === "string") continue;
     if (typeof raw === "number" && field.type === "datetime") continue;
     values[k] = toSnapshot(record[fields[k]], field);
   }
@@ -322,6 +327,22 @@ class Document {
     return function remove(options) {
       return handlers.delete(doc, options);
     };
+  }
+
+  /**
+   * JSON.stringify(doc) (since 0.4.0): JSON can't hold a BigInt, so a document of a model with a
+   * bigint field writes those values as text ("12345678901234567890"). Any other document is
+   * written exactly as before - this returns the document itself.
+   */
+  toJSON() {
+    const binding = Document.bindingOf(this);
+    if (!binding?.model || !needsExactIntegers(binding.model)) return this;
+    const out = {};
+    for (const key of Object.keys(this)) {
+      const value = this[key];
+      out[key] = typeof value === "bigint" ? value.toString() : value;
+    }
+    return out;
   }
 
   /**

@@ -26,7 +26,7 @@ export const sqliteDriver = {
     return undefined;
   },
 
-  run(connection, sql, values) {
+  run(connection, sql, values, context) {
     let statements = statementsByConnection.get(connection);
     if (!statements) statementsByConnection.set(connection, (statements = new Map()));
     let entry = statements.get(sql);
@@ -42,6 +42,9 @@ export const sqliteDriver = {
         statements.set(sql, entry);
       }
     }
+    // Exact integers (BigInt) for a statement reading a model with a bigint field (since 0.4.0, see
+    // crud/exact-integers.js) - set on every run: the cached statement is shared by SQL text.
+    if (entry.columns) entry.statement.safeIntegers(context?.exact === true);
     return entry.columns
       ? { columns: entry.columns, rows: entry.statement.all(values) }
       : { count: entry.statement.run(values).changes };

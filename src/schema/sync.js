@@ -1,3 +1,4 @@
+import { existingColumnNames } from "./columns.js";
 import { defaultColumnBuilderRegistry } from "./default-column-builders.js";
 import { buildColumn } from "./build-column.js";
 import { ensureMetaTables } from "../meta/schema.js";
@@ -99,9 +100,9 @@ export async function sync(db, modelRegistry, options = {}) {
 
   // Existing tables: add missing columns (with their keys); report keys the table never got.
   for (const model of existing) {
-    const existingColumns = await db(model.tableName).columnInfo();
+    const existingColumns = await existingColumnNames(db, model.tableName); // generated columns included (since 0.4.0)
     const missingFieldEntries = Object.entries(model.fields).filter(
-      ([fieldName]) => !(model.columns[fieldName] in existingColumns)
+      ([fieldName]) => !existingColumns.has(model.columns[fieldName])
     );  
     const addedColumns = new Set(missingFieldEntries.map(([fieldName]) => model.columns[fieldName]));
     const wanted = foreignKeysFor(model);
@@ -165,8 +166,5 @@ export async function sync(db, modelRegistry, options = {}) {
 function getRemovedFields(currentModelColumns, existingModelColumns) {
   const modelFields = new Set(Object.values(currentModelColumns));
 
-  const removedFields = Object.entries(existingModelColumns)
-    .filter(([fieldName]) => !modelFields.has(fieldName))
-    .map(([fieldName, fieldsDetails]) => (fieldName));
-  return removedFields;
+  return [...existingModelColumns].filter((name) => !modelFields.has(name));
 }

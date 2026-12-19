@@ -1,3 +1,4 @@
+import { postgresArrayType } from "../fields/types/array.js";
 import { ColumnBuilderRegistry } from "./column-builder-registry.js";
 
 /**
@@ -38,6 +39,16 @@ export function createDefaultColumnBuilderRegistry() {
   );
 
   registry.register("uuid", (table, columnName) => table.uuid(columnName));
+
+  // Since 0.4.0. bigint: a 64-bit integer on both (SQLite's INTEGER is 64-bit). time: Postgres'
+  // own, text on SQLite (canonical "HH:MM:SS" sorts as text). binary: bytea / blob. array: a native
+  // array on Postgres, JSON text on SQLite (fields/types/array.js).
+  registry.register("bigint", (table, columnName) => table.bigInteger(columnName));
+  registry.register("time", (table, columnName) => (isSqliteTable(table) ? table.text(columnName) : table.time(columnName)));
+  registry.register("binary", (table, columnName) => table.binary(columnName));
+  registry.register("array", (table, columnName, field) =>
+    isSqliteTable(table) ? table.text(columnName) : table.specificType(columnName, postgresArrayType(field))
+  );
 
   registry.register("enum", (table, columnName, field) =>
     table.enu(columnName, field.values)

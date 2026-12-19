@@ -8,6 +8,7 @@ import { resolveOrder, nullsSql } from "./order.js";
 import { driverFor } from "../driver/index.js";
 import { sqliteConnectionNow } from "../dialect/transaction-guard.js";
 import { primaryKeyOf } from "../models/primary-key.js";
+import { needsExactIntegers } from "./exact-integers.js";
 
 /**
  * The direct path for find(), findOne(), inserts, and updates / deletes by filter (since 0.2.0).
@@ -189,7 +190,7 @@ export function compileFastFind(baseDb, model, filter, columns, options, registr
     const skip = offset !== undefined && offset > 0; // OFFSET 0 is left out, as on the Knex path
     if (limit !== undefined || (skip && settings.dialect === "sqlite")) sql += ` limit ${bindings.add(limit ?? -1)}`;
     if (skip) sql += ` offset ${bindings.add(offset)}`;
-    return { sql, values: bindings.values, settings, method: "select" };
+    return { sql, values: bindings.values, settings, method: "select", exact: settings.dialect === "sqlite" && needsExactIntegers(model) };
   } catch (error) {
     if (error === UNSUPPORTED) return null;
     throw error;
@@ -222,7 +223,7 @@ export function compileFastInsert(db, model, rows) {
     const bindings = new Bindings(settings.dialect);
     const tuples = rows.map((row) => `(${columns.map((column) => (row[column] === undefined ? (settings.dialect === "postgres" ? "DEFAULT" : bindings.add(null)) : bindings.add(row[column]))).join(", ")})`);
     const sql = `insert into ${names.table} (${columns.map(quote).join(", ")}) values ${tuples.join(", ")} returning ${returnedColumns(settings, names)}`;
-    return { sql, values: bindings.values, settings, method: "insert" };
+    return { sql, values: bindings.values, settings, method: "insert", exact: settings.dialect === "sqlite" && needsExactIntegers(model) };
   } catch (error) {
     if (error === UNSUPPORTED) return null;
     throw error;
@@ -387,7 +388,7 @@ async function runPooled(db, client, compiled) {
 }
 
 /** Runs the statement on `connection`: synchronously for a synchronous driver, else a Promise. */
-function runOn(db, client, connection, { sql, values, settings, method }) {
+function runOn(db, client, connection, { sql, values, settings, method, exact }) {
   const driver = settings.driver;
   // The query events Knex emits, built only when something listens (the N+1 detector, a logger).
   const event =
@@ -405,7 +406,7 @@ function runOn(db, client, connection, { sql, values, settings, method }) {
         }
       : null;
   if (event !== null) client.emit("query", event);
-  const context = { settings, method };
+  const context = { settings, method, exact };
   const done = (result) => {
     if (event !== null) client.emit("query-response", result.rows ?? result.count, event, undefined);
     return result.rows ? result : result.count;

@@ -1,3 +1,4 @@
+import { withExactIntegers } from "./exact-integers.js";
 import { compileFastInsert, runFast } from "./fast-path.js";
 import { fromRow, fromRows, toRow } from "./row-mapping.js";
 import { primaryKeyOf } from "../models/primary-key.js";
@@ -203,7 +204,7 @@ async function insertDefaultRows(db, table, count) {
 async function insertRows(db, model, rows) {
   const fast = compileFastInsert(db, model, rows);
   const returned = fast ? await runFast(db, fast) : undefined;
-  return returned ?? db(model.tableName).insert(rows).returning("*");
+  return returned ?? withExactIntegers(db(model.tableName).insert(rows).returning("*"), db, model);
 }
 
 export async function insertRecords(

@@ -48,6 +48,23 @@ export function fieldToJsonSchema(field) {
       return {};
     case "enum":
       return { type: "string", enum: [...field.values] };
+    // since 0.4.0
+    case "bigint":
+      // A BigInt travels as text (a document writes it so, see Document#toJSON): a JSON number past 2^53 would lose digits.
+      return { type: "string", pattern: "^-?\\d+$", format: "int64" };
+    case "time":
+      return { type: "string", pattern: "^\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?$" };
+    case "binary": {
+      const schema = { type: "string", contentEncoding: "base64" };
+      if (field.maxLength !== undefined) schema.maxLength = Math.ceil(field.maxLength / 3) * 4;
+      return schema;
+    }
+    case "array": {
+      const schema = { type: "array", items: fieldToJsonSchema({ type: field.of, ...(field.of === "char" && field.maxLength !== undefined ? { maxLength: field.maxLength } : {}) }) };
+      if (field.maxItems !== undefined) schema.maxItems = field.maxItems;
+      return schema;
+    }
+
     default:
       // A custom/plugin field type (Phase 1's registry is
       // extensible) with no known JSON Schema mapping - fall back to

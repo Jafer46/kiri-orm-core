@@ -3,7 +3,7 @@ import { assertPrimaryKeyUntouched } from "../crud/prepare-write.js";
 import { SaveDeletedError, StaleDocumentError } from "../global/errors.js";
 import { ValidationError } from "../crud/errors.js";
 import { modelRuleErrors, hasModelRules } from "../crud/rules.js";
-import { versionFieldOf, withOnUpdateValues, VERSION_BUMP, softDeleteFieldOf } from "../models/managed-fields.js";
+import { versionFieldOf, withOnUpdateValues, VERSION_BUMP, softDeleteFieldOf, generatedFieldsOf } from "../models/managed-fields.js";
 import { primaryKeyOf } from "../models/primary-key.js";
 import { inTransactionIf } from "../transaction/context.js";
 import { queueAfterCommit, onRollback } from "../transaction/after-commit.js";
@@ -144,6 +144,7 @@ async function writeTracked({ entity, model, modelName, conn, write, read, dirty
   const versionField = versionFieldOf(model);
   if (versionField === null) {
     if (!(await write(conn, dirty))) throw saveDeletedError(entity, modelName);
+    await readGenerated(model, conn, read, dirty);
     return;
   }
   if (Object.prototype.hasOwnProperty.call(dirty, versionField)) {
@@ -153,6 +154,19 @@ async function writeTracked({ entity, model, modelName, conn, write, read, dirty
   const affected = await write(conn, { ...dirty, [versionField]: VERSION_BUMP }, { [versionField]: expected });
   if (!affected) throw await staleOrDeleted({ entity, model, modelName, conn, read, versionField, expected, action: "save()" });
   dirty[versionField] = expected + 1;
+  await readGenerated(model, conn, read, dirty);
+}
+
+/**
+ * Generated columns (since 0.4.0) the database just recomputed, read back so the document holds
+ * what the row holds. Only models that have them pay for the read.
+ */
+async function readGenerated(model, conn, read, dirty) {
+  for (const field of generatedFieldsOf(model)) {
+    if (!read) return;
+    const [value] = await read(conn, field);
+    if (value !== undefined) dirty[field] = value;
+  }
 }
 
 /** Why a version-checked write matched no row: someone saved it since (stale), or it's gone. */

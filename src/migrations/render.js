@@ -132,9 +132,10 @@ export function renderMigrationSource(plan, modelRegistry, options = {}) {
     }
     for (const fk of keys.added[modelName] ?? [])
       body.push(renderForeignKey(fk));
-    for (const drop of changes.dropFields)
-      body.push(`table.dropColumn(${json(drop.columnName)});`);
     if (body.length > 0) up.push(...alterWith(model.tableName, body));
+    // Column drops through the dropColumns helper (since 0.4.0): safe on SQLite tables with generated columns.
+    if (changes.dropFields.length > 0)
+      up.push(`await dropColumns(db, ${json(model.tableName)}, ${json(changes.dropFields.map((d) => d.columnName))});`);
     up.push(...optionLines(model.tableName, changes, "up"));
   }
   for (const drop of plan.dropModels)
@@ -167,14 +168,15 @@ export function renderMigrationSource(plan, modelRegistry, options = {}) {
     }
     for (const fk of keys.added[modelName] ?? [])
       body.push(`table.dropForeign(${json(fk.column)});`);
-    for (const fieldName of changes.addFields)
-      body.push(`table.dropColumn(${json(model.columns[fieldName])});`);
+
     for (const rename of [...changes.columnRenames, ...changes.renameFields]) {
       body.push(
         `table.renameColumn(${json(rename.toColumn)}, ${json(rename.fromColumn)});`,
       );
     }
     if (body.length > 0) down.push(...alterWith(model.tableName, body));
+    if (changes.addFields.length > 0)
+      down.push(`await dropColumns(db, ${json(model.tableName)}, ${json(changes.addFields.map((f) => model.columns[f]))});`);
   }
   for (const { model, fk } of [...keys.creation.deferred].reverse())
     down.push(
@@ -189,10 +191,14 @@ export function renderMigrationSource(plan, modelRegistry, options = {}) {
     );
   }
 
+  // A file that drops columns uses the runner's dropColumns helper (since 0.4.0), and plain Knex when
+  // run by something that doesn't pass one - exactly what such files did before.
+  const DROP_FALLBACK =
+    "dropColumns ??= (db, tableName, columns) => db.schema.alterTable(tableName, (table) => { for (const column of columns) table.dropColumn(column); });";
   const fn = (name, lines) =>
     [
-      `export async function ${name}(db, { buildColumn, alterColumn, columnBuilderRegistry }) {`,
-      indent(lines.join("\n"), 2),
+      `export async function ${name}(db, { buildColumn, alterColumn, dropColumns, columnBuilderRegistry }) {`,
+      indent([...(lines.some((line) => line.includes("await dropColumns(")) ? [DROP_FALLBACK] : []), ...lines].join("\n"), 2),
       `}`,
     ].join("\n");
 

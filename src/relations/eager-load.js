@@ -4,6 +4,7 @@ import { dialectOfClient } from "../fields/storage.js";
 import { IN_LIST_CHUNK } from "../crud/chunk.js";
 import { orderColumn, nullsSql, dialectOfQuery } from "../crud/order.js";
 import { objectFilterToDomain } from "../domain/object-filter.js";
+import { withExactIntegers } from "../crud/exact-integers.js";
 import { chunkArray } from "../crud/insert-many.js";
 import { planSelect, stripHidden } from "../crud/select.js";
 import { RelationError } from "./errors.js";
@@ -99,7 +100,7 @@ async function loadOneRelation(db, modelRegistry, model, records, relationName, 
       const rows = fast ? await runFast(db, fast) : undefined;
       if (rows !== undefined) return rows;
     }
-    let query = db(table).whereIn(matchColumn, values);
+    let query = withExactIntegers(db(table).whereIn(matchColumn, values), db, relatedModel);
     if (node.whereFn) query = query.where(node.whereFn);
 
     let rows;
@@ -190,7 +191,7 @@ async function loadOneRelation(db, modelRegistry, model, records, relationName, 
       const order = orderFor("t.");
 
       const rows = await inChunks(localValues, async (chunk) => {
-        let query = db({ pv: relation.through })
+        let query = withExactIntegers(db({ pv: relation.through }), db, relatedModel)
           .join(related, `t.${relatedModel.columns[relatedKey]}`, `pv.${relation.otherKey}`)
           .whereIn(`pv.${relation.foreignKey}`, chunk)
           .select(db.raw("?? AS ??", [`pv.${relation.foreignKey}`, PARENT]))

@@ -33,6 +33,18 @@ export function buildColumn(table, columnName, field, registry = defaultColumnBu
     return idColumn;
   }
 
+  // A generated column (since 0.4.0): the database computes it - STORED on Postgres (the only kind
+  // it has), VIRTUAL on SQLite (the only kind ALTER TABLE ADD COLUMN accepts there).
+  if (field.generated !== undefined) {
+    const sqlite = String(table.client?.config?.client ?? "").includes("sqlite");
+    const expression = typeof field.generated === "string" ? field.generated : sqlite ? field.generated.sqlite : field.generated.postgres;
+    const sqlType = generatedColumnType(field, sqlite);
+    let generated = table.specificType(columnName, `${sqlType} GENERATED ALWAYS AS (${expression}) ${sqlite ? "VIRTUAL" : "STORED"}`);
+    if (field.unique) generated = generated.unique();
+    if (field.index) generated = generated.index();
+    return generated;
+  }
+
   const buildFn = registry.get(field.type);
   let column = buildFn(table, columnName, field);
 
@@ -44,6 +56,22 @@ export function buildColumn(table, columnName, field, registry = defaultColumnBu
   }
 
   return column;
+}
+
+/** The SQL type a generated column is declared with. */
+function generatedColumnType(field, sqlite) {
+  switch (field.type) {
+    case "char":
+      return `varchar(${field.maxLength ?? 255})`;
+    case "text":
+      return "text";
+    case "integer":
+      return "integer";
+    case "float":
+      return sqlite ? "real" : "double precision";
+    default:
+      return "boolean";
+  }
 }
 
 /**

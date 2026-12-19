@@ -1,6 +1,7 @@
 import { castValue } from "../fields/cast-value.js";
 import { defaultFieldTypeRegistry } from "../fields/default-registry.js";
 import { isScoped, scopeTerms } from "../crud/scope.js";
+import { elementForFilter, postgresArrayType, postgresArrayLiteral } from "../fields/types/array.js";
 import { parseDomain } from "./parse.js";
 import { DomainValidationError } from "./errors.js";
 import { resolveLocalKey } from "../relations/keys.js";
@@ -53,6 +54,15 @@ const RELATION_OPERATORS = new Set(["has", "has none"]);
  * 0.2.0 conversion: their value goes to the field's search(), not to a column.
  */
 export function castLeafValue(field, fieldName, op, value, fieldTypeRegistry, { computed = false } = {}) {
+  // Types whose values only compare as a whole (since 0.4.0): no order, no pattern.
+  const allowed = TYPE_OPERATORS[field.type];
+  if (allowed && !allowed.includes(op)) {
+    throw new DomainValidationError(`Operator "${op}" doesn't apply to ${field.type} field "${fieldName}". Use one of: ${allowed.join(", ")}`);
+  }
+  if (op === "contains" && field.type === "array") {
+    if (value === null || value === undefined) throw new DomainValidationError(`"contains" on "${fieldName}" needs an element value (arrays hold no null)`);
+    return elementForFilter(field, value);
+  }
   const convert = computed
     ? (v) => toStorage(field, castValue(field, v, fieldTypeRegistry), fieldTypeRegistry)
     : (v) => filterValue(field, op, v, fieldTypeRegistry);
@@ -149,8 +159,26 @@ function compilePlainLeaf(node, model, fieldTypeRegistry, modelRegistry, expandi
   }
   const column = model.columns[node.field];
   const value = castLeafValue(field, node.field, node.op, node.value, fieldTypeRegistry);
+  if (node.op === "contains") return (qb) => arrayContains(qb, column, field, value);
   const handler = OPERATOR_HANDLERS[node.op];
   return (qb) => handler(qb, column, value);
+}
+
+/** Operators per type, for types that don't take every operator (since 0.4.0). */
+const TYPE_OPERATORS = {
+  array: ["=", "!=", "contains"],
+  binary: ["=", "!=", "in", "not in"],
+};
+
+/**
+ * `["tags", "contains", "urgent"]` on an array field (since 0.4.0): the array holds that element.
+ * Postgres compares arrays natively (`@>`); SQLite looks through the JSON text with json_each().
+ */
+function arrayContains(qb, column, field, element) {
+  if (isSqliteQuery(qb)) {
+    return qb.whereRaw("EXISTS (SELECT 1 FROM json_each(??) AS kiri_e WHERE kiri_e.value = ?)", [column, typeof element === "boolean" ? Number(element) : element]);
+  }
+  return qb.whereRaw(`?? @> ?::${postgresArrayType(field)}`, [column, postgresArrayLiteral([element])]);
 }
 
 /**

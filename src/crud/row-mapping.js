@@ -171,6 +171,9 @@ function readValue(entry, value, parseJsonText, dialect) {
       return parseJsonText && typeof value === "string" ? JSON.parse(value) : value;
   }
   const { field, typeDef } = entry;
+  // A statement read with exact integers (a model with a bigint field on SQLite, crud/exact-integers.js)
+  // gives every integer as a BigInt: back to a number for the fields that hold numbers.
+  if (typeof value === "bigint" && field.type !== "bigint") value = Number(value);
   if (entry.isJson && parseJsonText && typeof value === "string") value = JSON.parse(value);
   if (dialect && typeDef.fromStorage) value = typeDef.fromStorage(field, value, dialect);
   if (value !== null && value !== undefined) value = typeDef.cast(field, value);

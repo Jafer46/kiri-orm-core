@@ -84,6 +84,17 @@ function timestampNames(label, option) {
 
 const versionCache = new WeakMap();
 const softDeleteCache = new WeakMap();
+const generatedCache = new WeakMap();
+
+/** The model's generated fields (computed by the database), usually none. */
+export function generatedFieldsOf(model) {
+  let list = generatedCache.get(model);
+  if (list === undefined) {
+    list = Object.keys(model.fields).filter((f) => model.fields[f].generated !== undefined);
+    generatedCache.set(model, list);
+  }
+  return list;
+}
 
 /** The model's soft-delete field name (`deletedAt`), or null. */
 export function softDeleteFieldOf(model) {
