@@ -1,7 +1,9 @@
+import { scopedFilter } from "../crud/scope.js";
+import { objectFilterToDomain } from "../domain/object-filter.js";
 import { RelationError } from "./errors.js";
 import { normalizeSelect } from "../crud/select.js";
 import { normalizeOrderBy, validatePaging } from "../crud/order.js";
-import { resolveWhere } from "../crud/resolve-where.js";
+import { resolveWhere, isEmptyFilter } from "../crud/resolve-where.js";
 import { ValidationError } from "../crud/errors.js";
 import { defaultFieldTypeRegistry } from "../fields/default-registry.js";
 import { resolveLocalKey } from "./keys.js";
@@ -42,10 +44,15 @@ import { resolveLocalKey } from "./keys.js";
  *   whereFn: Function|null, order: Array<{ field: string, direction: "asc"|"desc" }> }} WithNode
  */
 
-const SPEC_KEYS = new Set(["select", "with", "where", "orderBy", "limit", "offset"]);
+// withDeleted / onlyDeleted / unscoped (since 0.4.0): which related rows the related model's default
+// scope and soft delete let through, as on a find of that model (crud/scope.js).
+const SPEC_KEYS = new Set(["select", "with", "where", "orderBy", "limit", "offset", "withDeleted", "onlyDeleted", "unscoped"]);
+const SCOPE_KEYS = ["withDeleted", "onlyDeleted", "unscoped"];
+/** Two `where`s for one relation, ANDed once the related model is known (validate()). */
+const MERGED_WHERE = Symbol("merged where");
 const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
-const newNode = () => ({ select: null, with: new Map(), where: undefined, orderBy: undefined, limit: undefined, offset: undefined, whereFn: null, order: [] });
+const newNode = () => ({ select: null, with: new Map(), where: undefined, orderBy: undefined, limit: undefined, offset: undefined, whereFn: null, order: [], scope: {} });
 
 function mergeSelect(a, b) {
   if (a === null || a === undefined) return b ?? null;
@@ -53,12 +60,22 @@ function mergeSelect(a, b) {
   return [...new Set([...a, ...b])];
 }
 
-/** `where`s are ANDed (each may be an object or a domain array; both become lists of conditions). */
+/**
+ * `where`s are ANDed. Each may be an object or a domain; an object becomes its domain only in
+ * validate(), with the related model at hand, so operators in it (`{ likes: { gt: 2 } }`) keep their
+ * meaning (before 0.4.0's fix, a merged object was read as plain equality).
+ */
 function mergeWhere(a, b) {
   if (a === undefined) return b;
   if (b === undefined) return a;
-  const terms = (w) => (Array.isArray(w) ? w : Object.entries(w).map(([field, value]) => [field, "=", value]));
-  return [...terms(a), ...terms(b)];
+  const parts = (w) => (w && w[MERGED_WHERE] ? w[MERGED_WHERE] : [w]);
+  return { [MERGED_WHERE]: [...parts(a), ...parts(b)] };
+}
+
+/** A node's `where` as one filter on `relatedModel`: merged parts ANDed as a domain. */
+function finalWhere(where, relatedModel, modelRegistry) {
+  if (!where || !where[MERGED_WHERE]) return where;
+  return where[MERGED_WHERE].map((part) => (Array.isArray(part) ? part : objectFilterToDomain(relatedModel, part, modelRegistry)));
 }
 
 /** orderBy / limit / offset: one value or none - two different ones can't be combined. */
@@ -79,6 +96,7 @@ function mergeInto(tree, name, node) {
   }
   existing.select = mergeSelect(existing.select, node.select);
   existing.where = mergeWhere(existing.where, node.where);
+  for (const key of SCOPE_KEYS) existing.scope[key] = mergeSingle(key, name, existing.scope[key], node.scope[key]);
   for (const key of ["orderBy", "limit", "offset"]) existing[key] = mergeSingle(key, name, existing[key], node[key]);
   for (const [childName, childNode] of node.with) mergeInto(existing.with, childName, childNode);
 }
@@ -109,6 +127,7 @@ function parseSpec(name, value) {
       orderBy: value.orderBy ?? undefined,
       limit: value.limit ?? undefined,
       offset: value.offset ?? undefined,
+      scope: Object.fromEntries(SCOPE_KEYS.filter((key) => value[key] !== undefined).map((key) => [key, value[key]])),
     };
   }
   throw new RelationError(`\`with\` entry for relation "${name}" must be true, an array of fields, or { select, with } - got ${JSON.stringify(value)}`);
@@ -157,6 +176,10 @@ function validate(model, modelRegistry, tree, fieldTypeRegistry) {
     }
     if (node.orderBy !== undefined) node.order = normalizeOrderBy(relatedModel, node.orderBy);
     if (node.limit !== undefined || node.offset !== undefined) validatePaging(relatedModel, { limit: node.limit, offset: node.offset });
+    // The related model's default scope / soft delete join the entry's `where` (since 0.4.0): every
+    // way relations are loaded (a direct find, a joined pivot read, a per-parent window) reads these.
+    const scoped = scopedFilter(relatedModel, finalWhere(node.where, relatedModel, modelRegistry) ?? {}, node.scope, modelRegistry);
+    node.where = isEmptyFilter(scoped) ? undefined : scoped;
     if (node.where !== undefined) {
       try {
         node.whereFn = resolveWhere(relatedModel, node.where, fieldTypeRegistry, modelRegistry);

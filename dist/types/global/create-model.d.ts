@@ -210,6 +210,9 @@ export type Model = {
  *   a rule across fields (since 0.4.0): messages per field, {} when the record is valid
  * @param {boolean|{ createdAt?: string|false, updatedAt?: string|false }} [schema.timestamps] - since 0.4.0
  * @param {boolean|string} [schema.version] - an integer field for optimistic locking (since 0.4.0)
+ * @param {boolean|string} [schema.softDelete] - a datetime `deletedAt`; delete() marks rows instead of erasing them (since 0.4.0)
+ * @param {Record<string, unknown>|unknown[]|(() => Record<string, unknown>|unknown[]|null)} [schema.defaultScope] -
+ *   conditions every query on the model carries (since 0.4.0)
  * @returns {Model}
  */
 export declare function createModel(name: string, schema: {
@@ -225,4 +228,6 @@ export declare function createModel(name: string, schema: {
         updatedAt?: string | false;
     };
     version?: boolean | string;
+    softDelete?: boolean | string;
+    defaultScope?: Record<string, unknown> | unknown[] | (() => Record<string, unknown> | unknown[] | null);
 }): Model;

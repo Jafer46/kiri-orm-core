@@ -25,6 +25,7 @@ import { primaryKeyOf } from "../models/primary-key.js";
 import { SaveDeletedError } from "./errors.js";
 import { resolveDb } from "../transaction/context.js";
 import { saveEntityLifecycle, deleteEntityLifecycle } from "../uow/lifecycle.js";
+import { BY_ID } from "../crud/scope.js";
 import {
   primaryKeyFilter,
   assertUpdateData,
@@ -115,11 +116,11 @@ function addMixinHooks(mixinName, hooks) {
  * @returns {Model}
  */
 export function extendModel(name, extension = {}) {
-  const { fields, relations, mixins, hooks, origin, constraints, validate, timestamps, version } = extension;
+  const { fields, relations, mixins, hooks, origin, constraints, validate, timestamps, version, softDelete, defaultScope } = extension;
   const targetIsMixin = state.registry.isAbstract(name);
   if (hooks && !targetIsMixin) assertKnownHooks(name, hooks); // before anything is registered
   state.registry.define(
-    { extend: name, fields, relations, mixins, constraints, validate, timestamps, version },
+    { extend: name, fields, relations, mixins, constraints, validate, timestamps, version, softDelete, defaultScope },
     { origin },
   );
   if (targetIsMixin) addMixinHooks(name, hooks);
@@ -158,9 +159,9 @@ export function extendModel(name, extension = {}) {
  * @param {string} [definition.origin]
  */
 export function defineMixin(name, definition) {
-  const { fields, relations, mixins, hooks, origin, constraints, primaryKey, validate, timestamps, version } = definition;
+  const { fields, relations, mixins, hooks, origin, constraints, primaryKey, validate, timestamps, version, softDelete, defaultScope } = definition;
   state.registry.define(
-    { name, abstract: true, fields, relations, mixins, constraints, primaryKey, validate, timestamps, version },
+    { name, abstract: true, fields, relations, mixins, constraints, primaryKey, validate, timestamps, version, softDelete, defaultScope },
     { origin },
   );
   addMixinHooks(name, hooks);
@@ -234,14 +235,17 @@ export function defineMixin(name, definition) {
  *   a rule across fields (since 0.4.0): messages per field, {} when the record is valid
  * @param {boolean|{ createdAt?: string|false, updatedAt?: string|false }} [schema.timestamps] - since 0.4.0
  * @param {boolean|string} [schema.version] - an integer field for optimistic locking (since 0.4.0)
+ * @param {boolean|string} [schema.softDelete] - a datetime `deletedAt`; delete() marks rows instead of erasing them (since 0.4.0)
+ * @param {Record<string, unknown>|unknown[]|(() => Record<string, unknown>|unknown[]|null)} [schema.defaultScope] -
+ *   conditions every query on the model carries (since 0.4.0)
  * @returns {Model}
  */
 export function createModel(name, schema) {
-  const { fields, relations, hooks, table, mixins, origin, constraints, primaryKey, validate, timestamps, version } = schema;
+  const { fields, relations, hooks, table, mixins, origin, constraints, primaryKey, validate, timestamps, version, softDelete, defaultScope } = schema;
   // Returns null (rather than throwing) if `mixins` names a model that doesn't exist yet: the
   // model then simply waits for it. Either way the Model below works once everything is defined.
   const descriptorNow = state.registry.define(
-    { name, table, fields, relations, mixins, constraints, primaryKey, validate, timestamps, version },
+    { name, table, fields, relations, mixins, constraints, primaryKey, validate, timestamps, version, softDelete, defaultScope },
     { origin },
   );
 
@@ -354,8 +358,9 @@ function getOrCreateModelHandle(name) {
       modelName: name,
       hooks: state.hooks,
       db: resolveDb(getConnection(), options.trx),
-      write: (conn, changes, guard) => repo().update({ [key]: id, ...guard }, changes, { ...options, trx: conn.isTransaction ? conn : options.trx }),
-      read: (conn, field) => repo().pluck(field, { [key]: id }, { trx: conn.isTransaction ? conn : options.trx }),
+      // The row this document is, by id: scopes don't apply (it was read through them already).
+      write: (conn, changes, guard) => repo().update({ [key]: id, ...guard }, changes, { ...options, ...BY_ID, trx: conn.isTransaction ? conn : options.trx }),
+      read: (conn, field) => repo().pluck(field, { [key]: id }, { ...BY_ID, trx: conn.isTransaction ? conn : options.trx }),
     });
   }
 
@@ -368,8 +373,10 @@ function getOrCreateModelHandle(name) {
       modelName: name,
       hooks: state.hooks,
       db: resolveDb(getConnection(), options.trx),
-      write: (conn, guard) => repo().delete({ [key]: id, ...guard }, { ...options, trx: conn.isTransaction ? conn : options.trx }),
-      read: (conn, field) => repo().pluck(field, { [key]: id }, { trx: conn.isTransaction ? conn : options.trx }),
+      soft: options.soft,
+      write: (conn, guard) => repo().delete({ [key]: id, ...guard }, { ...options, ...BY_ID, soft: false, trx: conn.isTransaction ? conn : options.trx }),
+      update: (conn, changes, guard) => repo().update({ [key]: id, ...guard }, changes, { ...BY_ID, trx: conn.isTransaction ? conn : options.trx }),
+      read: (conn, field) => repo().pluck(field, { [key]: id }, { ...BY_ID, trx: conn.isTransaction ? conn : options.trx }),
     });
     currentIdentityMap()?.delete(identityKey(id));
     return true;

@@ -1,10 +1,14 @@
 import { castValue } from "../fields/cast-value.js";
-import { compileParsedDomain } from "../domain/compile.js";
+import { compileParsedDomain, compileDomain } from "../domain/compile.js";
 import { dateBucketSql, parseBucket } from "../dialect/date-bucket.js";
 import { planAggregate } from "./aggregate-spec.js";
 import { compileHaving, filterToAst, mentionsResultColumn, splitFilter } from "./aggregate-filter.js";
 import { resolveWhere } from "./resolve-where.js";
 import { fromStorage, dialectOfClient } from "../fields/storage.js";
+import { isScoped, scopeTerms } from "./scope.js";
+import { objectFilterToDomain } from "../domain/object-filter.js";
+
+const filterToDomainTerms = (model, filter, modelRegistry) => objectFilterToDomain(model, filter ?? {}, modelRegistry);
 
 /**
  * Builds and runs one aggregate query: groups rows, computes count/sum/avg/min/max, filters
@@ -67,6 +71,7 @@ export function buildAggregateQuery({ db, model, filter = {}, options = {}, fiel
         alias = `agg_j${toOneAliases.size + 1}`;
         toOneAliases.set(path, alias);
         toOneJoins.push({
+          model: hop.to,
           alias,
           table: hop.to.tableName,
           target: `${alias}.${hop.to.columns[hop.targetField]}`,
@@ -146,6 +151,14 @@ export function buildAggregateQuery({ db, model, filter = {}, options = {}, fiel
   // ---- WHERE / HAVING ---------------------------------------------------------------------------
   let whereClause;
   let havingAst = null;
+  // The model's default scope / soft delete (since 0.4.0): plain row conditions, so they land in WHERE.
+  if (isScoped(model)) {
+    const terms = scopeTerms(model, options, modelRegistry);
+    if (terms.length > 0) {
+      const base = Array.isArray(filter) ? filter : filterToDomainTerms(model, filter, modelRegistry);
+      filter = base.length === 0 ? terms : [base, ...terms];
+    }
+  }
   if (Array.isArray(filter) || mentionsResultColumn(filter, plan)) {
     const split = splitFilter(model, filterToAst(filter, model, modelRegistry), plan);
     whereClause = compileParsedDomain(model, split.where, fieldTypeRegistry, modelRegistry);
@@ -161,10 +174,10 @@ export function buildAggregateQuery({ db, model, filter = {}, options = {}, fiel
     : db(base).where(whereClause);
 
   for (const join of toOneJoins) {
-    query = query.leftJoin({ [join.alias]: join.table }, join.target, join.source);
+    query = query.leftJoin(scopedSource(db, join.model, join.alias, fieldTypeRegistry, modelRegistry), join.target, join.source);
   }
   for (const sub of manySubqueries.values()) {
-    query = query.leftJoin(buildSubtotalQuery(db, sub).as(sub.alias), `${sub.alias}.k`, `${base}.${model.columns[sub.many.localField]}`);
+    query = query.leftJoin(buildSubtotalQuery(db, sub, fieldTypeRegistry, modelRegistry).as(sub.alias), `${sub.alias}.k`, `${base}.${model.columns[sub.many.localField]}`);
   }
 
   for (const entry of [...plan.keys, ...plan.aggregates]) {
@@ -198,27 +211,39 @@ export function buildAggregateQuery({ db, model, filter = {}, options = {}, fiel
 }
 
 /** The per-parent subquery for one to-many relation: one row per parent key, one column per subtotal. */
-function buildSubtotalQuery(db, { many, components }) {
+function buildSubtotalQuery(db, { many, components }, fieldTypeRegistry, modelRegistry) {
   let sub;
   let keyColumn;
   if (many.kind === "belongsToMany") {
-    sub = db({ pv: many.through }).join({ t: many.to.tableName }, `t.${many.to.columns[many.relatedKey]}`, `pv.${many.pivotOther}`);
+    sub = db({ pv: many.through }).join(scopedSource(db, many.to, "t", fieldTypeRegistry, modelRegistry), `t.${many.to.columns[many.relatedKey]}`, `pv.${many.pivotOther}`);
     keyColumn = `pv.${many.pivotKey}`;
   } else {
-    sub = db({ t: many.to.tableName });
+    sub = db.from(scopedSource(db, many.to, "t", fieldTypeRegistry, modelRegistry));
     keyColumn = `t.${many.to.columns[many.childField]}`;
   }
 
   let parent = "t";
   for (const [i, hop] of many.insideHops.entries()) {
     const alias = `t_${i + 1}`;
-    sub = sub.leftJoin({ [alias]: hop.to.tableName }, `${alias}.${hop.to.columns[hop.targetField]}`, `${parent}.${hop.from.columns[hop.parentField]}`);
+    sub = sub.leftJoin(scopedSource(db, hop.to, alias, fieldTypeRegistry, modelRegistry), `${alias}.${hop.to.columns[hop.targetField]}`, `${parent}.${hop.from.columns[hop.parentField]}`);
     parent = alias;
   }
 
   sub = sub.select(db.raw("?? AS ??", [keyColumn, "k"]));
   for (const { name, sql, bindings } of components) sub = sub.select(db.raw(`${sql} AS ??`, [...bindings, name]));
   return sub.groupBy(keyColumn);
+}
+
+/**
+ * A related model's rows for a join (since 0.4.0): its table, or - when the model has a default
+ * scope or soft delete - only the rows those let through, as a derived table under the same alias.
+ * The scope's plain column names then resolve inside it, never against another table in the join;
+ * a soft-deleted customer is missing from "customer.country" as it is from `post.author`.
+ */
+function scopedSource(db, relatedModel, alias, fieldTypeRegistry, modelRegistry) {
+  const terms = scopeTerms(relatedModel, {}, modelRegistry);
+  if (terms.length === 0) return { [alias]: relatedModel.tableName };
+  return db(relatedModel.tableName).where(compileDomain(relatedModel, terms, fieldTypeRegistry, modelRegistry)).as(alias);
 }
 
 /** Runs the query. @returns {Promise<Array<Record<string, unknown>>>} */

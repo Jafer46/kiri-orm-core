@@ -1,5 +1,6 @@
 import { ValidationError } from "./errors.js";
 import { resolveOrder } from "./order.js";
+import { scopeOptionsOf } from "./scope.js";
 import { primaryKeyOf } from "../models/primary-key.js";
 import { objectFilterToDomain } from "../domain/object-filter.js";
 
@@ -87,7 +88,7 @@ export async function paginateWith({ modelName, model, count, find }, filter = {
     return { items, page, perPage, total: null, pageCount: null, hasNext, hasPrevious: page > 1, nextCursor: cursorAfter(items, hasNext) };
   }
 
-  const total = await count(filter, { trx: findOptions.trx });
+  const total = await count(filter, { trx: findOptions.trx, ...scopeOptionsOf(findOptions) });
   const items = total === 0 || offset >= total ? [] : await find(filter, { ...findOptions, limit: perPage, offset });
   const pageCount = Math.ceil(total / perPage);
   const hasNext = page < pageCount;

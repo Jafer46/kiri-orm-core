@@ -9,6 +9,7 @@ import { Value } from "../crud/value.js";
  *   timestamps: { createdAt: "created", updatedAt: false }   other names, or only one of them
  *   version: true                                        an integer `version` for optimistic locking
  *   version: "lockVersion"                               ... under another name
+ *   softDelete: true                                     a datetime `deletedAt`: null while the row is live (crud/scope.js)
  *
  * - `createdAt` is set when a row is created (unless the create gives a value - imports keep theirs).
  * - `updatedAt` is set on create and on every write that changes the row: a save with changes,
@@ -28,7 +29,7 @@ const now = () => new Date();
 
 /** The model definition with the fields its `timestamps` / `version` options add. */
 export function expandManagedFields(def) {
-  if (def.timestamps === undefined && def.version === undefined) return def;
+  if (def.timestamps === undefined && def.version === undefined && def.softDelete === undefined) return def;
   const label = def.name ?? def.extend ?? "model";
   const added = {};
 
@@ -42,6 +43,13 @@ export function expandManagedFields(def) {
       throw new InvalidModelDefinitionError(`Model "${label}": \`version\` must be true or a field name, got ${JSON.stringify(def.version)}`);
     }
     added[def.version === true ? "version" : def.version] = { type: "integer", required: true, default: 1, version: true };
+  }
+  if (def.softDelete !== undefined && def.softDelete !== false) {
+    if (def.softDelete !== true && (typeof def.softDelete !== "string" || !def.softDelete)) {
+      throw new InvalidModelDefinitionError(`Model "${label}": \`softDelete\` must be true or a field name, got ${JSON.stringify(def.softDelete)}`);
+    }
+    // NULL while the row is live; when it was soft-deleted otherwise. See crud/scope.js.
+    added[def.softDelete === true ? "deletedAt" : def.softDelete] = { type: "datetime", softDelete: true };
   }
 
   const fields = { ...(def.fields ?? {}) };
@@ -75,6 +83,17 @@ function timestampNames(label, option) {
 }
 
 const versionCache = new WeakMap();
+const softDeleteCache = new WeakMap();
+
+/** The model's soft-delete field name (`deletedAt`), or null. */
+export function softDeleteFieldOf(model) {
+  let name = softDeleteCache.get(model);
+  if (name === undefined) {
+    name = Object.keys(model.fields).find((f) => model.fields[f].softDelete === true) ?? null;
+    softDeleteCache.set(model, name);
+  }
+  return name;
+}
 const onUpdateCache = new WeakMap();
 
 /** The model's version field name, or null. */

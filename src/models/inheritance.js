@@ -156,7 +156,7 @@ export function foldModel(name, specs, stack = []) {
   if (stack.includes(name)) {
     throw new InvalidModelDefinitionError(`Circular mixins: ${[...stack, name].join(" -> ")}`);
   }
-  const state = { table: undefined, primaryKey: undefined, fields: {}, relations: {}, origins: {}, constraints: {}, validate: [] };
+  const state = { table: undefined, primaryKey: undefined, fields: {}, relations: {}, origins: {}, constraints: {}, validate: [], scopes: [] };
 
   for (const layer of specs.get(name).layers) {
     for (const mixinName of layer.def.mixins ?? []) {
@@ -165,6 +165,7 @@ export function foldModel(name, specs, stack = []) {
       applyPart(state, name, mixin.fields, mixin.relations, `mixin "${mixinName}"`);
       mergeConstraintInputs(state.constraints, mixin.constraints);
       state.validate.push(...mixin.validate); // a mixin's rules run for every model that uses it
+      state.scopes.push(...mixin.scopes); // ... and its default scope applies to it (a tenant mixin)
       // A mixin may declare the primary key its models get; one set on the model itself wins.
       if (mixin.primaryKey !== undefined) state.primaryKey = mixin.primaryKey;
     }
@@ -180,6 +181,8 @@ export function foldModel(name, specs, stack = []) {
     applyPart(state, name, layer.def.fields ?? {}, layer.def.relations ?? {}, layerLabel(layer));
     mergeConstraintInputs(state.constraints, layer.def.constraints);
     if (layer.def.validate !== undefined) state.validate.push(...[].concat(layer.def.validate)); // since 0.4.0
+    if (layer.def.defaultScope !== undefined) state.scopes.push(layer.def.defaultScope);
+    if (layer.def.scopes !== undefined) state.scopes.push(...layer.def.scopes); // a registered descriptor's
   }
   return state;
 }

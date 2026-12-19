@@ -1,5 +1,6 @@
 import { castValue } from "../fields/cast-value.js";
 import { defaultFieldTypeRegistry } from "../fields/default-registry.js";
+import { isScoped, scopeTerms } from "../crud/scope.js";
 import { parseDomain } from "./parse.js";
 import { DomainValidationError } from "./errors.js";
 import { resolveLocalKey } from "../relations/keys.js";
@@ -152,6 +153,25 @@ function compilePlainLeaf(node, model, fieldTypeRegistry, modelRegistry, expandi
   return (qb) => handler(qb, column, value);
 }
 
+/**
+ * A related model's default scope / soft delete as domain terms ([] when it has none), with a guard
+ * against two scopes that each reach the other's model forever.
+ */
+function relatedScopeTerms(relatedModel, modelRegistry, expanding) {
+  if (!isScoped(relatedModel)) return [];
+  if (expanding.includes(`scope:${relatedModel.name}`)) {
+    throw new DomainValidationError(`The default scope of model "${relatedModel.name}" reaches back to itself through relations: ${[...expanding, relatedModel.name].join(" -> ")}`);
+  }
+  return scopeTerms(relatedModel, {}, modelRegistry);
+}
+
+/** relatedScopeTerms() compiled against the related model, or null when it has none. */
+function relatedScopeCondition(relatedModel, fieldTypeRegistry, modelRegistry, expanding) {
+  const terms = relatedScopeTerms(relatedModel, modelRegistry, expanding);
+  if (terms.length === 0) return null;
+  return compileNode(parseDomain(terms), relatedModel, fieldTypeRegistry, modelRegistry, [...expanding, `scope:${relatedModel.name}`]);
+}
+
 // Each EXISTS subquery names its table `kiri_has_<n>`, numbered within one domain (reset by
 // compileDomain()), so the SQL text of a domain is the same every time it is compiled.
 let existenceAliases = 0;
@@ -179,7 +199,11 @@ function compileExistence(node, model, relation, fieldTypeRegistry, modelRegistr
   }
   const relatedModel = modelRegistry.getModel(relation.model);
   const alias = `kiri_has_${++existenceAliases}`;
-  const inner = compileNode(parseDomain(node.value), relatedModel, fieldTypeRegistry, modelRegistry, expanding, alias);
+  // The related rows that count: those the conditions match and the related model's own default
+  // scope / soft delete let through (since 0.4.0) - "has none" ignores a soft-deleted comment.
+  const relatedScope = relatedScopeTerms(relatedModel, modelRegistry, expanding);
+  const conditions = relatedScope.length === 0 ? node.value : node.value.length === 0 ? relatedScope : [node.value, ...relatedScope];
+  const inner = compileNode(parseDomain(conditions), relatedModel, fieldTypeRegistry, modelRegistry, relatedScope.length ? [...expanding, `scope:${relatedModel.name}`] : expanding, alias);
   const notExists = node.op === "has none";
   const qualified = (table, column) => `${table}.${column}`;
 
@@ -283,7 +307,11 @@ function compileRelationLeaf(node, model, fieldTypeRegistry, modelRegistry, expa
   // (and therefore validating) call until Knex invoked it - so
   // `["customer.typoField", "=", "x"]` compiled without error and
   // only failed once actually attached to a query via `.where()`.
-  const innerCondition = compileNode(innerLeaf, relatedModel, fieldTypeRegistry, modelRegistry, expanding);
+  const leafCondition = compileNode(innerLeaf, relatedModel, fieldTypeRegistry, modelRegistry, expanding);
+  // The related model's own default scope / soft delete (since 0.4.0): a soft-deleted author is no
+  // match for "author.name", as it is missing from post.author.
+  const scopeCondition = relatedScopeCondition(relatedModel, fieldTypeRegistry, modelRegistry, expanding);
+  const innerCondition = scopeCondition ? (qb) => qb.where(leafCondition).where(scopeCondition) : leafCondition;
 
   // Each subquery leaves NULL keys out (since 0.4.0). An IN never matches a NULL anyway, but under a
   // `!` the IN becomes NOT IN, and a NOT IN whose list holds a NULL is never true: before,

@@ -64,6 +64,12 @@ export function defineField(options, registry = defaultFieldTypeRegistry) {
     }
   }
 
+  if (options.softDelete !== undefined && options.softDelete !== false) {
+    if (options.softDelete !== true || options.type !== "datetime") {
+      throw new InvalidFieldDefinitionError("`softDelete: true` marks the datetime field soft delete uses (use the model's `softDelete` option)");
+    }
+  }
+
   if (typeof typeDef.validateOptions === "function") {
     const errors = typeDef.validateOptions(field);
     if (errors.length > 0) {

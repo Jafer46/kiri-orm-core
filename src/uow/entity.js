@@ -1,3 +1,4 @@
+import { softDeleteFieldOf } from "../models/managed-fields.js";
 import { defineComputedGetters } from "../fields/computed-access.js";
 import { PARTIAL } from "../crud/row-mapping.js";
 import { expandSelect } from "../crud/select.js";
@@ -320,6 +321,25 @@ class Document {
     const { handlers } = requireBinding(doc, "delete");
     return function remove(options) {
       return handlers.delete(doc, options);
+    };
+  }
+
+  /**
+   * Brings a soft-deleted document back (since 0.4.0): clears its deletion time and saves - an
+   * ordinary save of its row by id, so update hooks, validation, `updatedAt` and the version check
+   * all apply. A document that isn't deleted is returned as it is. (A model with a field named
+   * `restore` keeps its field: a document's own fields come before these methods.)
+   */
+  get restore() {
+    const doc = this;
+    const binding = requireBinding(doc, "restore");
+    return async function restore(options) {
+      const field = softDeleteFieldOf(binding.model);
+      if (field === null) throw new TypeError(`restore() on "${binding.modelName ?? binding.model.name}": the model has no soft delete`);
+      if (doc[field] === null || doc[field] === undefined) return doc;
+      doc[field] = null;
+      await doc.save(options);
+      return doc;
     };
   }
 

@@ -105,6 +105,7 @@ export class ModelRegistry {
       relations: { ...model.relations },
       constraints: { unique: (model.constraints?.unique ?? []).map((c) => [...c.fields]), index: (model.constraints?.index ?? []).map((c) => [...c.fields]) },
       ...(model.validate ? { validate: [...model.validate] } : {}),
+      ...(model.defaultScope ? { scopes: [...model.defaultScope] } : {}),
     };
     this.#specs.set(model.name, { abstract: false, layers: [{ kind: "primary", def, origin: null }] });
     this.#models.set(model.name, model);
@@ -253,7 +254,7 @@ export class ModelRegistry {
       try {
         folded = foldModel(name, candidate);
         const descriptor = defineModel(
-          { name, table: spec.abstract ? undefined : folded.table, primaryKey: folded.primaryKey, fields: folded.fields, relations: folded.relations, constraints: folded.constraints, validate: folded.validate.length > 0 ? folded.validate : undefined },
+          { name, table: spec.abstract ? undefined : folded.table, primaryKey: folded.primaryKey, fields: folded.fields, relations: folded.relations, constraints: folded.constraints, validate: folded.validate.length > 0 ? folded.validate : undefined, scopes: folded.scopes.length > 0 ? folded.scopes : undefined },
           this.#namingStrategy,
           this.#fieldTypeRegistry
         );

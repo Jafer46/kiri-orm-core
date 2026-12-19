@@ -1,6 +1,6 @@
 import { prepareWrite } from "./prepare-write.js";
 import { modelRuleErrors, hasModelRules } from "./rules.js";
-import { versionFieldOf, onUpdateFieldsOf } from "../models/managed-fields.js";
+import { versionFieldOf, onUpdateFieldsOf, softDeleteFieldOf } from "../models/managed-fields.js";
 import { ValidationError } from "./errors.js";
 import { toRow, fromRow } from "./row-mapping.js";
 import { serializeJsonFields, rowsPerStatement, chunkArray } from "./insert-many.js";
@@ -56,7 +56,10 @@ export async function upsertRecords(runtime, model, dataList, options = {}) {
   const { fieldTypeRegistry, hooks } = runtime;
   const baseDb = resolveDb(runtime.db, options.trx);
   const statements = Math.ceil(dataList.length / rowsPerStatement(baseDb, Object.keys(model.fields).length, options.chunkSize));
-  const needsTransaction = (hooks?.has(model.name) ?? false) || statements > 1;
+  // A model with soft delete runs in a transaction: a row matching a soft-deleted one makes the whole
+  // upsert fail, and the rows written before it must go too.
+  const softField = softDeleteFieldOf(model);
+  const needsTransaction = (hooks?.has(model.name) ?? false) || statements > 1 || softField !== null;
 
   return translatingErrors(model, () => inTransactionIf(needsTransaction, baseDb, async (db) => {
     const postgres = isPostgres(db);
@@ -110,6 +113,8 @@ export async function upsertRecords(runtime, model, dataList, options = {}) {
         .insert(chunk.map((r) => toRow(model, serializeJsonFields(model, r.values, fieldTypeRegistry))))
         .onConflict(conflictColumns);
       query = updateFields === null ? query.ignore() : query.merge(mergeSet(db, model, updateFields));
+      // Never update a soft-deleted row (since 0.4.0): it comes back below as not written, and is refused.
+      if (updateFields !== null && softField !== null) query = query.whereNull(`${model.tableName}.${model.columns[softField]}`);
       const returned = await (postgres ? query.returning(["*", db.raw("(xmax = 0) as ??", [INSERTED])]) : query.returning("*"));
       for (const row of returned) {
         const inserted = postgres ? Boolean(row[INSERTED]) : null;
@@ -124,6 +129,19 @@ export async function upsertRecords(runtime, model, dataList, options = {}) {
       for (const record of await readByKeys(db, model, conflict, missing, readOptions, fieldTypeRegistry)) {
         stored.set(keyOf(conflict, record), { record, inserted: false, untouched: true });
       }
+    }
+    // A row that matched a soft-deleted one (since 0.4.0): refused, and the transaction undoes the rest.
+    if (softField !== null) {
+      const refused = {};
+      rows.forEach((row, i) => {
+        const record = stored.get(row.key)?.record;
+        if (record && record[softField] !== null && record[softField] !== undefined) {
+          refused[labels[i] || conflict.join("+")] = [
+            `matches a soft-deleted "${model.name}" (${conflict.map((f) => `${f} ${JSON.stringify(record[f])}`).join(", ")}): restore() it first, or delete it with { soft: false }`,
+          ];
+        }
+      });
+      if (Object.keys(refused).length > 0) throw new ValidationError(model.name, refused);
     }
 
     // Phase 3 - documents and after-hooks (inside the unit; afterCommit after it).

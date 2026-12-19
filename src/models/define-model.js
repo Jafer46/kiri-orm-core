@@ -213,6 +213,17 @@ export function defineModel(
   if (versionFields.length > 1) {
     throw new InvalidModelDefinitionError(`Model "${options.name}": only one version field per model (${versionFields.join(", ")})`);
   }
+  const softFields = Object.keys(fields).filter((f) => fields[f].softDelete === true);
+  if (softFields.length > 1) {
+    throw new InvalidModelDefinitionError(`Model "${options.name}": only one soft-delete field per model (${softFields.join(", ")})`);
+  }
+  // `defaultScope` is one scope (an object, a domain or a function). `scopes` is the registry's
+  // list of every layer's (mixins, model, extensions), kept apart so a domain's own array is never
+  // mistaken for a list of scopes.
+  const scopes = options.scopes ?? (options.defaultScope === undefined ? [] : [options.defaultScope]);
+  if (scopes.some((s) => s === null || (typeof s !== "function" && typeof s !== "object"))) {
+    throw new InvalidModelDefinitionError(`Model "${options.name}": \`defaultScope\` must be a filter (object or domain) or a function returning one`);
+  }
   const rules = options.validate === undefined ? [] : [].concat(options.validate);
   if (rules.some((rule) => typeof rule !== "function")) {
     throw new InvalidModelDefinitionError(`Model "${options.name}": \`validate\` must be a function (or a list of them)`);
@@ -228,5 +239,6 @@ export function defineModel(
     computed: Object.freeze(computed),
     constraints,
     ...(rules.length > 0 ? { validate: Object.freeze(rules) } : {}),
+    ...(scopes.length > 0 ? { defaultScope: Object.freeze(scopes) } : {}),
   });
 }

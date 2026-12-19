@@ -82,12 +82,14 @@ export declare function saveEntityLifecycle({ entity, model, modelName, hooks, d
  *
  * @returns {Promise<number>} rows deleted
  */
-export declare function deleteEntityLifecycle({ entity, model, modelName, hooks, db, write, read }: {
+export declare function deleteEntityLifecycle({ entity, model, modelName, hooks, db, write, update, read, soft }: {
     db: any;
     entity: any;
     hooks: any;
     model: any;
     modelName: any;
     read: any;
+    soft: any;
+    update: any;
     write: any;
 }): Promise<number>;

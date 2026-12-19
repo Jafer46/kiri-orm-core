@@ -26,7 +26,8 @@ import { splitValueExpressions } from "./value.js";
 import { translatingErrors } from "./database-errors.js";
 import { instrumentConnection } from "../dialect/transaction-guard.js";
 import { primaryKeyFilter, probeField, assertPluckField, iterateBatches } from "./lookups.js";
-import { versionFieldOf, withOnUpdateValues, VERSION_BUMP } from "../models/managed-fields.js";
+import { versionFieldOf, withOnUpdateValues, VERSION_BUMP, softDeleteFieldOf } from "../models/managed-fields.js";
+import { scopedFilter, scopeOptionsOf } from "./scope.js";
 
 /**
  * What every UPDATE also writes (since 0.4.0): `onUpdate` values (`updatedAt`) the data doesn't
@@ -203,6 +204,7 @@ export class Repository {
   async find(filter = {}, options = {}) {
     // Everything user-supplied is validated before the first query is sent.
     const names = normalizeSelect(this.model, options.select);
+    filter = scopedFilter(this.model, filter, options, this.modelRegistry); // default scope / soft delete (since 0.4.0)
     const tree = hasWith(options.with)
       ? normalizeWith(
           this.model,
@@ -346,6 +348,7 @@ export class Repository {
     const spec = field === null ? "count" : { [fn]: field };
     const [row] = await this.aggregate(filter, {
       trx: options.trx,
+      ...scopeOptionsOf(options),
       aggregates: { __value: spec },
     });
     return row.__value;
@@ -386,7 +389,7 @@ export class Repository {
    * @returns {Promise<boolean>}
    */
   async exists(filter = {}, options = {}) {
-    const rows = await this.find(filter, { trx: options.trx, select: [probeField(this.model)], limit: 1 });
+    const rows = await this.find(filter, { trx: options.trx, ...scopeOptionsOf(options), select: [probeField(this.model)], limit: 1 });
     return rows.length > 0;
   }
 
@@ -404,7 +407,7 @@ export class Repository {
   async pluck(field, filter = {}, options = {}) {
     assertPluckField(this.model, field, "pluck");
     const { trx, orderBy, limit, offset } = options;
-    const records = await this.find(filter, { trx, orderBy, limit, offset, select: [field] });
+    const records = await this.find(filter, { trx, orderBy, limit, offset, ...scopeOptionsOf(options), select: [field] });
     const values = new Array(records.length);
     for (let i = 0; i < records.length; i++) values[i] = records[i][field];
     return values;
@@ -430,6 +433,7 @@ export class Repository {
     const as = "__distinct";
     const rows = await this.aggregate(filter, {
       trx,
+      ...scopeOptionsOf(options),
       groupBy: [{ field, as }],
       orderBy: typeof orderBy === "string" ? orderBy.replace(/^(-?)(.+)$/, (_, minus, name) => `${minus}${name === field ? as : name}`) : orderBy,
       limit,
@@ -556,6 +560,7 @@ export class Repository {
     }
     assertPrimaryKeyUntouched(this.model, data);
     data = managedUpdateData(this.model, data);
+    filter = scopedFilter(this.model, filter, options, this.modelRegistry); // the rows a find would see (since 0.4.0)
     // Value.increment()/decrement() become `col = col + ?` (since 0.2.0); the rest is validated as usual.
     const { plain, hasExpressions, toSet, expressions } = splitValueExpressions(this.model, data, this.fieldTypeRegistry);
     const { errors, values } = prepareWrite(
@@ -608,6 +613,17 @@ export class Repository {
         ],
       });
     }
+    // Soft delete (since 0.4.0): mark the live rows instead of erasing them - an UPDATE, so
+    // updatedAt and the version move too. `soft: false` erases; rows already deleted keep the time
+    // they were deleted at.
+    const softField = softDeleteFieldOf(this.model);
+    if (options.soft === true && softField === null) {
+      throw new ValidationError(this.model.name, { soft: [`model "${this.model.name}" has no soft delete (add \`softDelete: true\`)`] });
+    }
+    if (softField !== null && options.soft !== false) {
+      return this.update(filter, { [softField]: new Date() }, { trx: options.trx, unscoped: options.unscoped });
+    }
+    filter = scopedFilter(this.model, filter, options, this.modelRegistry);
 
     const fast = hasIncomingRelations(this.modelRegistry, this.model.name) ? null : compileFastDelete(this.db, this.model, filter, this.fieldTypeRegistry);
     const where = fast

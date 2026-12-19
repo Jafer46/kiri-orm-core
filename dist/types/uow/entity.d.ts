@@ -99,6 +99,13 @@ declare class Document {
     get save(): (options: any) => any;
     get delete(): (options: any) => any;
     /**
+     * Brings a soft-deleted document back (since 0.4.0): clears its deletion time and saves - an
+     * ordinary save of its row by id, so update hooks, validation, `updatedAt` and the version check
+     * all apply. A document that isn't deleted is returned as it is. (A model with a field named
+     * `restore` keeps its field: a document's own fields come before these methods.)
+     */
+    get restore(): (options: any) => Promise<this>;
+    /**
      * Built the first time it's read, then kept in the document's extras, so - as in 0.2.0 - it's the
      * same object on every read and holds anything code adds to it. A document nobody inspects never
      * gets one.

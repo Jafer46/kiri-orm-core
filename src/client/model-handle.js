@@ -62,8 +62,8 @@ export class ModelHandle {
   }
 
   /** True if any row matches (since 0.4.0): one column of at most one row, nothing tracked. */
-  async exists(filter = {}) {
-    return this.#repo.exists(filter);
+  async exists(filter = {}, options = {}) {
+    return this.#repo.exists(filter, options);
   }
 
   /** One field's value from every matching row (since 0.4.0); takes `orderBy`, `limit`, `offset`. */
@@ -172,8 +172,8 @@ export class ModelHandle {
    * @param {Record<string, unknown>|unknown[]} filter
    * @param {Record<string, unknown>} data
    */
-  updateMany(filter, data) {
-    return this.#repo.update(filter, data);
+  updateMany(filter, data, options = {}) {
+    return this.#repo.update(filter, data, options);
   }
 
   /**
@@ -205,7 +205,7 @@ export class ModelHandle {
    */
   paginate(filter = {}, options = {}) {
     return paginateWith(
-      { modelName: this.modelName, model: this.#model, count: (f) => this.count(f), find: (f, o) => this.find(f, o) },
+      { modelName: this.modelName, model: this.#model, count: (f, o) => this.count(f, o), find: (f, o) => this.find(f, o) },
       filter,
       options
     );
@@ -223,36 +223,36 @@ export class ModelHandle {
   }
 
   /** Number of matching rows. @param {Record<string, unknown>|unknown[]} [filter] */
-  count(filter = {}) {
-    return this.#repo.count(filter);
+  count(filter = {}, options = {}) {
+    return this.#repo.count(filter, options);
   }
 
   /** Sum of a numeric field over the matching rows (null if none). */
-  sum(field, filter = {}) {
-    return this.#repo.sum(field, filter);
+  sum(field, filter = {}, options = {}) {
+    return this.#repo.sum(field, filter, options);
   }
 
   /** Average of a numeric field over the matching rows (null if none). */
-  avg(field, filter = {}) {
-    return this.#repo.avg(field, filter);
+  avg(field, filter = {}, options = {}) {
+    return this.#repo.avg(field, filter, options);
   }
 
   /** Smallest value of a field over the matching rows (null if none). */
-  min(field, filter = {}) {
-    return this.#repo.min(field, filter);
+  min(field, filter = {}, options = {}) {
+    return this.#repo.min(field, filter, options);
   }
 
   /** Largest value of a field over the matching rows (null if none). */
-  max(field, filter = {}) {
-    return this.#repo.max(field, filter);
+  max(field, filter = {}, options = {}) {
+    return this.#repo.max(field, filter, options);
   }
 
   /**
    * Bulk delete, same rationale as updateMany() - no hooks run.
    * @param {Record<string, unknown>|unknown[]} filter
    */
-  deleteMany(filter) {
-    return this.#repo.delete(filter);
+  deleteMany(filter, options = {}) {
+    return this.#repo.delete(filter, options);
   }
 
   /**

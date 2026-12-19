@@ -3,7 +3,7 @@ import { assertPrimaryKeyUntouched } from "../crud/prepare-write.js";
 import { SaveDeletedError, StaleDocumentError } from "../global/errors.js";
 import { ValidationError } from "../crud/errors.js";
 import { modelRuleErrors, hasModelRules } from "../crud/rules.js";
-import { versionFieldOf, withOnUpdateValues, VERSION_BUMP } from "../models/managed-fields.js";
+import { versionFieldOf, withOnUpdateValues, VERSION_BUMP, softDeleteFieldOf } from "../models/managed-fields.js";
 import { primaryKeyOf } from "../models/primary-key.js";
 import { inTransactionIf } from "../transaction/context.js";
 import { queueAfterCommit, onRollback } from "../transaction/after-commit.js";
@@ -167,6 +167,39 @@ async function staleOrDeleted({ entity, model, modelName, conn, read, versionFie
   );
 }
 
+/**
+ * A soft delete of a document (since 0.4.0): one UPDATE of its row - the deletion time, `onUpdate`
+ * fields and the version (checked like a save's) - whose values then go onto the document. A
+ * document already marked deleted is left as it is: the time it was deleted at stays.
+ */
+async function markDeleted({ entity, model, modelName, conn, update, read, softField, versionField }) {
+  if (originalValue(entity, softField) !== null && originalValue(entity, softField) !== undefined) return 0;
+  const changes = withOnUpdateValues(model, { [softField]: new Date() });
+  let guard;
+  let expected;
+  if (versionField !== null) {
+    expected = originalValue(entity, versionField);
+    guard = { [versionField]: expected };
+  }
+  const affected = await update(conn, versionField === null ? changes : { ...changes, [versionField]: VERSION_BUMP }, guard);
+  if (!affected) {
+    if (versionField !== null) {
+      const stale = await staleOrDeleted({ entity, model, modelName, conn, read, versionField, expected, action: "delete()" });
+      if (stale) throw stale;
+    }
+    return 0;
+  }
+  if (versionField !== null) changes[versionField] = expected + 1;
+  const before = {};
+  for (const [key, value] of Object.entries(changes)) {
+    before[key] = originalValue(entity, key);
+    entity[key] = value;
+    markClean(entity, key, value);
+  }
+  onRollback(conn, () => revertSave(entity, before));
+  return affected;
+}
+
 /** The model's `validate` rules on the document about to be saved (since 0.4.0). */
 async function checkModelRules(model, entity, ctx) {
   if (!hasModelRules(model)) return;
@@ -209,11 +242,18 @@ async function saveWithoutHooks(entity, model, modelName, db, write, read, dirty
  *
  * @returns {Promise<number>} rows deleted
  */
-export async function deleteEntityLifecycle({ entity, model, modelName, hooks, db, write, read }) {
+export async function deleteEntityLifecycle({ entity, model, modelName, hooks, db, write, update, read, soft }) {
   // With a version field (since 0.4.0) the DELETE only matches the row at the version that was read:
   // deleting a row someone else just changed would lose their change too.
   const versionField = model ? versionFieldOf(model) : null;
+  // Soft delete (since 0.4.0): the model's own choice, unless `{ soft: false }` erases the row.
+  const softField = model ? softDeleteFieldOf(model) : null;
+  if (soft === true && softField === null) {
+    throw new ValidationError(modelName, { soft: [`model "${modelName}" has no soft delete (add \`softDelete: true\`), so delete({ soft: true }) can't keep the row`] });
+  }
+  const softly = softField !== null && soft !== false;
   const remove = async (conn) => {
+    if (softly) return markDeleted({ entity, model, modelName, conn, update, read, softField, versionField });
     if (versionField === null) return write(conn);
     const expected = originalValue(entity, versionField);
     const affected = await write(conn, { [versionField]: expected });
@@ -226,6 +266,7 @@ export async function deleteEntityLifecycle({ entity, model, modelName, hooks, d
   if (!(hooks?.has(modelName) ?? false)) return remove(db);
   return inTransactionIf(hooks?.has(modelName) ?? false, db, async (conn) => {
     const ctx = hookContext(conn, "delete", { isNew: false, original: originalValues(entity), model: modelName });
+    ctx.soft = softly; // since 0.4.0: true when the row is kept and marked
     if (hooks) await hooks.run(modelName, "beforeDelete", entity, ctx);
     const affected = await remove(conn);
     await runAfterHooks(hooks, modelName, conn, "delete", entity, ctx);

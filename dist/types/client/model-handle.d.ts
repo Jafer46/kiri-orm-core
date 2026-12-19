@@ -39,7 +39,7 @@ export declare class ModelHandle {
         with?: string[] | object;
     }): Promise<Record<string, unknown> | null>;
     /** True if any row matches (since 0.4.0): one column of at most one row, nothing tracked. */
-    exists(filter?: {}): Promise<boolean>;
+    exists(filter?: {}, options?: {}): Promise<boolean>;
     /** One field's value from every matching row (since 0.4.0); takes `orderBy`, `limit`, `offset`. */
     pluck(field: any, filter?: {}, options?: {}): Promise<unknown[]>;
     /** The different values of a field over the matching rows, sorted (since 0.4.0). See Repository.distinct(). */
@@ -110,7 +110,7 @@ export declare class ModelHandle {
      * @param {Record<string, unknown>|unknown[]} filter
      * @param {Record<string, unknown>} data
      */
-    updateMany(filter: Record<string, unknown> | unknown[], data: Record<string, unknown>): Promise<number>;
+    updateMany(filter: Record<string, unknown> | unknown[], data: Record<string, unknown>, options?: {}): Promise<number>;
     /**
      * Loads relations onto entities you already hold, in one statement per relation - the batched
      * alternative to calling `load()` once per entity (N+1). `spec` is a relation name with its
@@ -142,20 +142,20 @@ export declare class ModelHandle {
      */
     aggregate(filter?: Record<string, unknown> | unknown[], options?: object): Promise<Record<string, unknown>[]>;
     /** Number of matching rows. @param {Record<string, unknown>|unknown[]} [filter] */
-    count(filter?: Record<string, unknown> | unknown[]): Promise<number>;
+    count(filter?: Record<string, unknown> | unknown[], options?: {}): Promise<number>;
     /** Sum of a numeric field over the matching rows (null if none). */
-    sum(field: any, filter?: {}): Promise<unknown>;
+    sum(field: any, filter?: {}, options?: {}): Promise<unknown>;
     /** Average of a numeric field over the matching rows (null if none). */
-    avg(field: any, filter?: {}): Promise<unknown>;
+    avg(field: any, filter?: {}, options?: {}): Promise<unknown>;
     /** Smallest value of a field over the matching rows (null if none). */
-    min(field: any, filter?: {}): Promise<unknown>;
+    min(field: any, filter?: {}, options?: {}): Promise<unknown>;
     /** Largest value of a field over the matching rows (null if none). */
-    max(field: any, filter?: {}): Promise<unknown>;
+    max(field: any, filter?: {}, options?: {}): Promise<unknown>;
     /**
      * Bulk delete, same rationale as updateMany() - no hooks run.
      * @param {Record<string, unknown>|unknown[]} filter
      */
-    deleteMany(filter: Record<string, unknown> | unknown[]): Promise<number>;
+    deleteMany(filter: Record<string, unknown> | unknown[], options?: {}): Promise<number>;
     /**
      * Associates one or more related records via a `belongsToMany`
      * relation's pivot table. Existing associations are left alone
