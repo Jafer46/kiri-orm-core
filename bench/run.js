@@ -10,6 +10,17 @@
  * --quick (fewer rounds), --src <dir> (measure the kiri source in <dir>), --json (print JSON only).
  * Postgres: KIRI_BENCH_PG=postgres://user@host:port/db (runs in a throwaway schema it drops after).
  *
+ * Next to kiri's own figures, each run measures the raw driver (better-sqlite3 / pg) doing the same
+ * reads on the same table, and reports what kiri adds on top: its time over the driver's, and the
+ * bytes a document keeps beyond the driver's row of values. These relative figures are what the
+ * roadmap's targets are set in (absolute timings depend on the machine). They are informational:
+ * bench:check shows them but judges only the totals, since a difference of two noisy figures is
+ * noisier than either.
+ *
+ * The benchmark model uses no optional feature (no hooks, computed fields, scopes, soft delete,
+ * validation, timestamps or version field). It is the "plain model": a feature a model doesn't use
+ * must not make it slower, so keep it plain when features are added.
+ *
  * Each timing is the fastest of several rounds: noise only ever adds time, so the fastest round is
  * the steadiest figure. Timings still drift on a busy machine, so never compare figures taken at
  * different times - bench:check measures both versions side by side instead.
@@ -30,7 +41,7 @@ const jsonOnly = args.includes("--json"); // print only the results, as JSON (us
 // --src <dir>: measure the kiri source in <dir> (another version's checkout) instead of this one.
 const srcDir = option("src") ? path.resolve(option("src")) : new URL("../src/", import.meta.url).pathname;
 const load = (file) => import(pathToFileURL(path.join(srcDir, file)).href);
-const { connect, createModel, syncModels, disconnect, createConnection, closeConnection } = await load("index.js");
+const { connect, getConnection, createModel, syncModels, disconnect, createConnection, closeConnection } = await load("index.js");
 const { __resetGlobalStateForTests } = await load("global/state.js");
 const ROUNDS = quick ? 3 : 9;
 const PASSES = option("save") ? 2 : 1;
@@ -64,6 +75,58 @@ async function bytesPerDocument(read) {
   const bytes = (after - before) / keep.length;
   keep.length = 0;
   return bytes;
+}
+
+/** Figures every report marks as informational: shown by bench:check, never judged. */
+const INFORMATIONAL = [
+  "driver: findOne (µs)",
+  "driver: find 500 rows (µs)",
+  "driver: row as array (bytes)",
+  "kiri over driver: findOne (µs)",
+  "kiri over driver: find 500 (µs)",
+  "kiri over driver: memory (bytes)",
+];
+
+/**
+ * The raw driver's figures on the same table. Timings read as a plain app would: prepared
+ * statements, rows as objects. Memory keeps the rows as arrays - the bare values, the least any
+ * ORM has to hold (better-sqlite3's row objects take more memory than a kiri document does, so they
+ * would make kiri's memory look free). SQLite borrows kiri's own connection (an in-memory database has no other way
+ * in); Postgres opens its own client, so kiri's statement cache is untouched.
+ */
+async function measureDriver(dialect, connection, tableName, ops) {
+  const table = `"${tableName}"`;
+  if (dialect === "sqlite") {
+    const knex = getConnection();
+    const raw = await knex.client.acquireConnection();
+    try {
+      const one = raw.prepare(`select * from ${table} where "id" = ?`);
+      const many = raw.prepare(`select * from ${table} where "published" = ? limit 500`);
+      const all = raw.prepare(`select * from ${table} limit 500`).raw(true);
+      return {
+        findOne: await time(ops(20000), (i) => one.get((i % 1000) + 1)),
+        find: await time(ops(300), () => many.all(1)),
+        bytes: await bytesPerDocument(() => all.all()),
+      };
+    } finally {
+      await knex.client.releaseConnection(raw);
+    }
+  }
+  const { default: pg } = await import("pg");
+  const client = new pg.Client({ connectionString: connection.connectionString });
+  await client.connect();
+  try {
+    const one = (i) => client.query({ name: "raw_one", text: `select * from ${table} where "id" = $1`, values: [(i % 1000) + 1] });
+    const many = () => client.query({ name: "raw_many", text: `select * from ${table} where "published" = $1 limit 500`, values: [true] });
+    const all = () => client.query({ name: "raw_all", text: `select * from ${table} limit 500`, rowMode: "array" });
+    return {
+      findOne: await time(ops(20000), one),
+      find: await time(ops(300), many),
+      bytes: await bytesPerDocument(async () => (await all()).rows),
+    };
+  } finally {
+    await client.end();
+  }
 }
 
 async function measure(dialect, connection) {
@@ -101,6 +164,14 @@ async function measure(dialect, connection) {
     return doc.save();
   });
   results["memory per document (bytes)"] = await bytesPerDocument(() => Post.find({}, { limit: 500 }));
+
+  const driver = await measureDriver(dialect, connection, Post.schema.tableName, ops);
+  results["driver: findOne (µs)"] = driver.findOne;
+  results["driver: find 500 rows (µs)"] = driver.find;
+  results["driver: row as array (bytes)"] = driver.bytes;
+  results["kiri over driver: findOne (µs)"] = results["findOne by id (µs)"] - driver.findOne;
+  results["kiri over driver: find 500 (µs)"] = results["find 500 rows (µs)"] - driver.find;
+  results["kiri over driver: memory (bytes)"] = results["memory per document (bytes)"] - driver.bytes;
 
   await disconnect();
   return results;
@@ -143,6 +214,7 @@ const report = {
   date: new Date().toISOString(),
   machine: { node: process.version, platform: `${os.platform()} ${os.arch()}`, cpu: os.cpus()[0]?.model, cores: os.cpus().length },
   results,
+  informational: INFORMATIONAL,
 };
 
 if (jsonOnly) {
@@ -153,7 +225,7 @@ if (jsonOnly) {
 for (const [dialect, metrics] of Object.entries(results)) {
   console.log(`\n${dialect}`);
   for (const [name, value] of Object.entries(metrics)) {
-    console.log(`  ${name.padEnd(30)} ${value.toFixed(name.includes("bytes") ? 0 : 1).padStart(9)}`);
+    console.log(`  ${name.padEnd(34)} ${value.toFixed(name.includes("bytes") ? 0 : 1).padStart(9)}`);
   }
 }
 

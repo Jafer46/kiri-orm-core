@@ -193,6 +193,83 @@ export declare class Repository {
         with?: string[] | object;
     }): Promise<Record<string, unknown> | null>;
     /**
+     * The row with this primary key, or null (since 0.4.0). `findById(7)` is `findOne({ id: 7 })`
+     * with the primary key's name filled in; a missing id or a filter object passed by mistake throws
+     * instead of matching some other row.
+     *
+     * @param {unknown} id
+     * @param {{ trx?: import('knex').Knex.Transaction, select?: string[], with?: string[]|object }} [options]
+     * @returns {Promise<Record<string, unknown>|null>}
+     */
+    findById(id: unknown, options?: {
+        trx?: import('knex').Knex.Transaction;
+        select?: string[];
+        with?: string[] | object;
+    }): Promise<Record<string, unknown> | null>;
+    /**
+     * True if any row matches `filter` (since 0.4.0): reads one column of at most one row.
+     *
+     * @param {Record<string, unknown>|unknown[]} [filter]
+     * @param {{ trx?: import('knex').Knex.Transaction }} [options]
+     * @returns {Promise<boolean>}
+     */
+    exists(filter?: Record<string, unknown> | unknown[], options?: {
+        trx?: import('knex').Knex.Transaction;
+    }): Promise<boolean>;
+    /**
+     * One field's value from every matching row, as an array (since 0.4.0) - values cast like
+     * find()'s (Dates, booleans, parsed JSON). Takes `orderBy`, `limit`, `offset`, `trx`.
+     *
+     *   const emails = await users.pluck("email", { active: true }, { orderBy: "email" });
+     *
+     * @param {string} field - a stored or computed field
+     * @param {Record<string, unknown>|unknown[]} [filter]
+     * @param {{ trx?: import('knex').Knex.Transaction, orderBy?: unknown, limit?: number, offset?: number }} [options]
+     * @returns {Promise<unknown[]>}
+     */
+    pluck(field: string, filter?: Record<string, unknown> | unknown[], options?: {
+        trx?: import('knex').Knex.Transaction;
+        orderBy?: unknown;
+        limit?: number;
+        offset?: number;
+    }): Promise<unknown[]>;
+    /**
+     * The different values one field takes over the matching rows (since 0.4.0), sorted ascending
+     * (null included once, where the database sorts it). One SQL statement (GROUP BY). A field can be
+     * reached through to-one relations (`"customer.country"`); computed and JSON fields can't be
+     * grouped, so they're refused. `orderBy: "-field"` sorts descending; `limit` / `offset` / `trx`.
+     *
+     * @param {string} field
+     * @param {Record<string, unknown>|unknown[]} [filter]
+     * @param {{ trx?: import('knex').Knex.Transaction, orderBy?: string, limit?: number, offset?: number }} [options]
+     * @returns {Promise<unknown[]>}
+     */
+    distinct(field: string, filter?: Record<string, unknown> | unknown[], options?: {
+        trx?: import('knex').Knex.Transaction;
+        orderBy?: string;
+        limit?: number;
+        offset?: number;
+    }): Promise<unknown[]>;
+    /**
+     * Every matching row, in batches, in primary-key order (since 0.4.0) - for tables too big to read
+     * at once. Each batch is one query starting after the last key of the one before:
+     *
+     *   for await (const batch of repo.iterate({ active: true }, { batchSize: 500 })) { ... }
+     *
+     * Options: `batchSize` (default 1000), `limit`, `select`, `with`, `trx`. See iterateBatches().
+     *
+     * @param {Record<string, unknown>|unknown[]} [filter]
+     * @param {{ batchSize?: number, limit?: number, select?: string[], with?: string[]|object, trx?: import('knex').Knex.Transaction }} [options]
+     * @returns {AsyncGenerator<Record<string, unknown>[]>}
+     */
+    iterate(filter?: Record<string, unknown> | unknown[], options?: {
+        batchSize?: number;
+        limit?: number;
+        select?: string[];
+        with?: string[] | object;
+        trx?: import('knex').Knex.Transaction;
+    }): AsyncGenerator<Record<string, unknown>[]>;
+    /**
      * Lazily loads one relation for one already-fetched record, attaches it onto `record` under
      * `relationName` (same as eager loading would) and returns it. It is `loadMany([record], ...)`.
      *

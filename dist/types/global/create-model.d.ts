@@ -101,6 +101,28 @@ export type Model = {
     }) => Promise<object[]>;
     find: (filter?: Record<string, unknown> | unknown[], options?: object) => Promise<object[]>;
     findOne: (filter?: Record<string, unknown> | unknown[], options?: object) => Promise<object | null>;
+    findById: (id: unknown, options?: object) => Promise<object | null>;
+    exists: (filter?: Record<string, unknown> | unknown[], options?: {
+        trx?: object;
+    }) => Promise<boolean>;
+    pluck: (field: string, filter?: Record<string, unknown> | unknown[], options?: object) => Promise<unknown[]>;
+    distinct: (field: string, filter?: Record<string, unknown> | unknown[], options?: object) => Promise<unknown[]>;
+    findOrCreate: (where: Record<string, unknown>, defaults?: Record<string, unknown>, options?: {
+        trx?: object;
+    }) => Promise<{
+        document: object;
+        created: boolean;
+    }>;
+    update: (id: unknown, data: Record<string, unknown>, options?: {
+        trx?: object;
+    }) => Promise<object | null>;
+    iterate: (filter?: Record<string, unknown> | unknown[], options?: {
+        batchSize?: number;
+        limit?: number;
+        select?: string[];
+        with?: string[] | object;
+        trx?: object;
+    }) => AsyncGenerator<object[]>;
     updateMany: (filter: Record<string, unknown> | unknown[], data: Record<string, unknown>) => Promise<number>;
     deleteMany: (filter: Record<string, unknown> | unknown[]) => Promise<number>;
     loadMany: (documents: object[], spec: string | string[] | object, options?: object) => Promise<object[]>;
@@ -129,6 +151,13 @@ export type Model = {
  * @property {(dataList: Record<string, unknown>[], options?: { trx?: object, chunkSize?: number }) => Promise<object[]>} createMany
  * @property {(filter?: Record<string, unknown>|unknown[], options?: object) => Promise<object[]>} find
  * @property {(filter?: Record<string, unknown>|unknown[], options?: object) => Promise<object|null>} findOne
+ * @property {(id: unknown, options?: object) => Promise<object|null>} findById
+ * @property {(filter?: Record<string, unknown>|unknown[], options?: { trx?: object }) => Promise<boolean>} exists
+ * @property {(field: string, filter?: Record<string, unknown>|unknown[], options?: object) => Promise<unknown[]>} pluck
+ * @property {(field: string, filter?: Record<string, unknown>|unknown[], options?: object) => Promise<unknown[]>} distinct
+ * @property {(where: Record<string, unknown>, defaults?: Record<string, unknown>, options?: { trx?: object }) => Promise<{ document: object, created: boolean }>} findOrCreate
+ * @property {(id: unknown, data: Record<string, unknown>, options?: { trx?: object }) => Promise<object|null>} update
+ * @property {(filter?: Record<string, unknown>|unknown[], options?: { batchSize?: number, limit?: number, select?: string[], with?: string[]|object, trx?: object }) => AsyncGenerator<object[]>} iterate
  * @property {(filter: Record<string, unknown>|unknown[], data: Record<string, unknown>) => Promise<number>} updateMany
  * @property {(filter: Record<string, unknown>|unknown[]) => Promise<number>} deleteMany
  * @property {(documents: object[], spec: string|string[]|object, options?: object) => Promise<object[]>} loadMany

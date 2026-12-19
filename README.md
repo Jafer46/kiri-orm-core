@@ -415,6 +415,9 @@ npm run bench:check -- master   # or vs any branch or commit
 
 Set `KIRI_BENCH_PG=postgres://user@host:port/db` to benchmark Postgres too (in a throwaway schema).
 `bench:check` alternates runs of the two versions on your machine, so compare only on one machine.
+Each run also measures the raw driver on the same table and shows what kiri adds over it
+(`kiri over driver: ...`). Those figures are marked `(info)`: they track kiri's own overhead, but only
+the totals decide a regression.
 It flags a figure when it's more than 5% worse on SQLite, or 15% on Postgres, and the runs don't
 overlap. `bench/baseline-0.2.0.json` records the 0.2.0 figures on the machine it was measured on.
 

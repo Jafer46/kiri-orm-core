@@ -14,6 +14,9 @@
  * overlap the other version's (see isRegression()). A flagged figure is measured again, with as many
  * rounds more, before it counts. Exits 1 on a regression.
  *
+ * Figures bench/run.js marks informational (the raw driver's, and kiri's overhead over it) are shown
+ * with "(info)" and never counted as regressions.
+ *
  * Set KIRI_BENCH_PG to include Postgres (see bench/run.js).
  */
 import { execFileSync } from "node:child_process";
@@ -49,8 +52,13 @@ function measure(srcDir) {
     ["--expose-gc", path.join(here, "run.js"), "--json", "--src", srcDir, ...(quick ? ["--quick"] : [])],
     { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"] }
   );
-  return JSON.parse(out).results;
+  const report = JSON.parse(out);
+  for (const name of report.informational ?? []) informational.add(name);
+  return report.results;
 }
+
+/** Figures run.js marks as informational (the driver's own, and kiri's overhead over it). */
+const informational = new Set();
 
 /** Adds one run's figures to the samples kept per dialect and metric. */
 function merge(into, next) {
@@ -117,7 +125,7 @@ try {
     Object.entries(figures(sides.after.results)).flatMap(([dialect, metrics]) =>
       Object.entries(metrics).filter(([name, after]) => {
         const before = figures(sides.before.results)[dialect]?.[name];
-        return before !== undefined && isRegression(dialect, before, after);
+        return before !== undefined && !informational.has(name) && isRegression(dialect, before, after);
       })
     );
   runRounds(rounds, 0);
@@ -134,20 +142,21 @@ try {
   const spread = (f) => `±${(((f.high - f.low) / 2 / f.median) * 100).toFixed(0)}%`;
   for (const [dialect, metrics] of Object.entries(figures(sides.after.results))) {
     console.log(`\n${dialect} (budget ${budgets[dialect]}%)`);
-    console.log(`  ${"".padEnd(30)} ${"before".padStart(15)} ${"after".padStart(15)}   change`);
+    console.log(`  ${"".padEnd(34)} ${"before".padStart(15)} ${"after".padStart(15)}   change`);
     for (const [name, after] of Object.entries(metrics)) {
       const before = beforeFigures[dialect]?.[name];
       const digits = name.includes("bytes") ? 0 : 1;
       const show = (f) => `${f.median.toFixed(digits)} ${spread(f).padStart(4)}`.padStart(15);
       if (!before) {
-        console.log(`  ${name.padEnd(30)} ${"-".padStart(15)} ${show(after)}`);
+        console.log(`  ${name.padEnd(34)} ${"-".padStart(15)} ${show(after)}`);
         continue;
       }
       const change = ((after.median - before.median) / before.median) * 100;
-      const regressed = isRegression(dialect, before, after);
+      const info = informational.has(name);
+      const regressed = !info && isRegression(dialect, before, after);
       if (regressed) regressions++;
-      const note = regressed ? "   REGRESSION" : change > budgets[dialect] ? "   (within noise: runs overlap)" : "";
-      console.log(`  ${name.padEnd(30)} ${show(before)} ${show(after)}   ${change >= 0 ? "+" : ""}${change.toFixed(1)}%${note}`);
+      const note = info ? "   (info)" : regressed ? "   REGRESSION" : change > budgets[dialect] ? "   (within noise: runs overlap)" : "";
+      console.log(`  ${name.padEnd(34)} ${show(before)} ${show(after)}   ${change >= 0 ? "+" : ""}${change.toFixed(1)}%${note}`);
     }
   }
   console.log(regressions ? `\n${regressions} regression(s) over budget.` : `\nNo regression over budget.`);

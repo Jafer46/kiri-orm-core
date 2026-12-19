@@ -30,6 +30,51 @@ export declare class ModelHandle {
         with?: string[];
     }): Promise<Record<string, unknown> | null>;
     /**
+     * The entity with this primary key, or null (since 0.4.0). Takes what findOne() takes.
+     * @param {unknown} id
+     * @param {{ select?: string[], with?: string[]|object }} [options]
+     */
+    findById(id: unknown, options?: {
+        select?: string[];
+        with?: string[] | object;
+    }): Promise<Record<string, unknown> | null>;
+    /** True if any row matches (since 0.4.0): one column of at most one row, nothing tracked. */
+    exists(filter?: {}): Promise<boolean>;
+    /** One field's value from every matching row (since 0.4.0); takes `orderBy`, `limit`, `offset`. */
+    pluck(field: any, filter?: {}, options?: {}): Promise<unknown[]>;
+    /** The different values of a field over the matching rows, sorted (since 0.4.0). See Repository.distinct(). */
+    distinct(field: any, filter?: {}, options?: {}): Promise<unknown[]>;
+    /**
+     * The entity matching `where`, else a new one created from `where` + `defaults`, as
+     * `{ document, created }` (since 0.4.0). `where` must include a unique key; see the global
+     * Model.findOrCreate().
+     *
+     * @param {Record<string, unknown>} where
+     * @param {Record<string, unknown>} [defaults]
+     * @returns {Promise<{ document: Record<string, unknown>, created: boolean }>}
+     */
+    findOrCreate(where: Record<string, unknown>, defaults?: Record<string, unknown>): Promise<{
+        document: Record<string, unknown>;
+        created: boolean;
+    }>;
+    /**
+     * Loads the entity with this primary key, sets `data` on it and saves it (since 0.4.0): the same
+     * validation, hooks and changed-fields-only UPDATE as `entity.save()`. Returns the entity, or null
+     * when no row has that id. Bulk updates by filter: updateMany().
+     *
+     * @param {unknown} id
+     * @param {Record<string, unknown>} data
+     */
+    update(id: unknown, data: Record<string, unknown>): Promise<Record<string, unknown> | null>;
+    /**
+     * Every matching entity, in batches, in primary-key order (since 0.4.0); see the global
+     * Model.iterate(). Options: `batchSize` (default 1000), `limit`, `select`, `with`.
+     *
+     * Outside `client.transaction()` nothing keeps the entities, so memory stays flat however large
+     * the table; inside one, the transaction's identity map holds every entity read until it ends.
+     */
+    iterate(filter?: {}, options?: {}): AsyncGenerator<object[], void, unknown>;
+    /**
      * @param {Record<string, unknown>} data - field values, plus optional `hasMany` /
      *   `belongsToMany` relation values as `Command.*()` entries or ids
      */

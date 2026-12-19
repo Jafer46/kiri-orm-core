@@ -25,6 +25,7 @@ import { upsertRecords } from "./upsert.js";
 import { splitValueExpressions } from "./value.js";
 import { translatingErrors } from "./database-errors.js";
 import { instrumentConnection } from "../dialect/transaction-guard.js";
+import { primaryKeyFilter, probeField, assertPluckField, iterateBatches } from "./lookups.js";
 
 /**
  * The CRUD surface for a single model. Every method speaks in field
@@ -345,6 +346,95 @@ export class Repository {
   async findOne(filter = {}, options = {}) {
     const rows = await this.find(filter, { ...options, limit: 1 });
     return rows[0] ?? null;
+  }
+
+  /**
+   * The row with this primary key, or null (since 0.4.0). `findById(7)` is `findOne({ id: 7 })`
+   * with the primary key's name filled in; a missing id or a filter object passed by mistake throws
+   * instead of matching some other row.
+   *
+   * @param {unknown} id
+   * @param {{ trx?: import('knex').Knex.Transaction, select?: string[], with?: string[]|object }} [options]
+   * @returns {Promise<Record<string, unknown>|null>}
+   */
+  async findById(id, options = {}) {
+    return this.findOne(primaryKeyFilter(this.model, id, "findById"), options);
+  }
+
+  /**
+   * True if any row matches `filter` (since 0.4.0): reads one column of at most one row.
+   *
+   * @param {Record<string, unknown>|unknown[]} [filter]
+   * @param {{ trx?: import('knex').Knex.Transaction }} [options]
+   * @returns {Promise<boolean>}
+   */
+  async exists(filter = {}, options = {}) {
+    const rows = await this.find(filter, { trx: options.trx, select: [probeField(this.model)], limit: 1 });
+    return rows.length > 0;
+  }
+
+  /**
+   * One field's value from every matching row, as an array (since 0.4.0) - values cast like
+   * find()'s (Dates, booleans, parsed JSON). Takes `orderBy`, `limit`, `offset`, `trx`.
+   *
+   *   const emails = await users.pluck("email", { active: true }, { orderBy: "email" });
+   *
+   * @param {string} field - a stored or computed field
+   * @param {Record<string, unknown>|unknown[]} [filter]
+   * @param {{ trx?: import('knex').Knex.Transaction, orderBy?: unknown, limit?: number, offset?: number }} [options]
+   * @returns {Promise<unknown[]>}
+   */
+  async pluck(field, filter = {}, options = {}) {
+    assertPluckField(this.model, field, "pluck");
+    const { trx, orderBy, limit, offset } = options;
+    const records = await this.find(filter, { trx, orderBy, limit, offset, select: [field] });
+    const values = new Array(records.length);
+    for (let i = 0; i < records.length; i++) values[i] = records[i][field];
+    return values;
+  }
+
+  /**
+   * The different values one field takes over the matching rows (since 0.4.0), sorted ascending
+   * (null included once, where the database sorts it). One SQL statement (GROUP BY). A field can be
+   * reached through to-one relations (`"customer.country"`); computed and JSON fields can't be
+   * grouped, so they're refused. `orderBy: "-field"` sorts descending; `limit` / `offset` / `trx`.
+   *
+   * @param {string} field
+   * @param {Record<string, unknown>|unknown[]} [filter]
+   * @param {{ trx?: import('knex').Knex.Transaction, orderBy?: string, limit?: number, offset?: number }} [options]
+   * @returns {Promise<unknown[]>}
+   */
+  async distinct(field, filter = {}, options = {}) {
+    if (typeof field !== "string" || field.length === 0) {
+      throw new TypeError(`distinct() on "${this.model.name}" takes a field name as its first argument`);
+    }
+    const { trx, orderBy = field, limit, offset } = options;
+    // Grouped under a name of its own, so a dotted path comes back under one known key.
+    const as = "__distinct";
+    const rows = await this.aggregate(filter, {
+      trx,
+      groupBy: [{ field, as }],
+      orderBy: typeof orderBy === "string" ? orderBy.replace(/^(-?)(.+)$/, (_, minus, name) => `${minus}${name === field ? as : name}`) : orderBy,
+      limit,
+      offset,
+    });
+    return rows.map((row) => row[as]);
+  }
+
+  /**
+   * Every matching row, in batches, in primary-key order (since 0.4.0) - for tables too big to read
+   * at once. Each batch is one query starting after the last key of the one before:
+   *
+   *   for await (const batch of repo.iterate({ active: true }, { batchSize: 500 })) { ... }
+   *
+   * Options: `batchSize` (default 1000), `limit`, `select`, `with`, `trx`. See iterateBatches().
+   *
+   * @param {Record<string, unknown>|unknown[]} [filter]
+   * @param {{ batchSize?: number, limit?: number, select?: string[], with?: string[]|object, trx?: import('knex').Knex.Transaction }} [options]
+   * @returns {AsyncGenerator<Record<string, unknown>[]>}
+   */
+  iterate(filter = {}, options = {}) {
+    return iterateBatches({ model: this.model, filter, options, find: (f, o) => this.find(f, o) });
   }
 
   /**

@@ -2,6 +2,13 @@ import { attachRelation, attachManyRelation, detachRelation } from "../relations
 import { Repository } from "../crud/repository.js";
 import { paginateWith } from "../crud/paginate.js";
 import { resolveDb } from "../transaction/context.js";
+import {
+  primaryKeyFilter,
+  assertUpdateData,
+  prepareFindOrCreate,
+  findOrCreateWith,
+  iterateBatches,
+} from "../crud/lookups.js";
 
 /**
  * The object behind `client.models.<modelName>`. Wraps a shared
@@ -43,6 +50,80 @@ export class ModelHandle {
   /** @param {Record<string, unknown>|unknown[]} [filter] @param {{with?: string[]}} [options] */
   findOne(filter = {}, options = {}) {
     return this.unitOfWork.findOne(this.modelName, filter, options);
+  }
+
+  /**
+   * The entity with this primary key, or null (since 0.4.0). Takes what findOne() takes.
+   * @param {unknown} id
+   * @param {{ select?: string[], with?: string[]|object }} [options]
+   */
+  async findById(id, options = {}) {
+    return this.findOne(primaryKeyFilter(this.#model, id, "findById"), options);
+  }
+
+  /** True if any row matches (since 0.4.0): one column of at most one row, nothing tracked. */
+  async exists(filter = {}) {
+    return this.#repo.exists(filter);
+  }
+
+  /** One field's value from every matching row (since 0.4.0); takes `orderBy`, `limit`, `offset`. */
+  async pluck(field, filter = {}, options = {}) {
+    return this.#repo.pluck(field, filter, options);
+  }
+
+  /** The different values of a field over the matching rows, sorted (since 0.4.0). See Repository.distinct(). */
+  async distinct(field, filter = {}, options = {}) {
+    return this.#repo.distinct(field, filter, options);
+  }
+
+  /**
+   * The entity matching `where`, else a new one created from `where` + `defaults`, as
+   * `{ document, created }` (since 0.4.0). `where` must include a unique key; see the global
+   * Model.findOrCreate().
+   *
+   * @param {Record<string, unknown>} where
+   * @param {Record<string, unknown>} [defaults]
+   * @returns {Promise<{ document: Record<string, unknown>, created: boolean }>}
+   */
+  async findOrCreate(where, defaults = {}) {
+    const data = prepareFindOrCreate(this.#model, where, defaults);
+    return findOrCreateWith({
+      db: resolveDb(this.unitOfWork.db, this.unitOfWork.trx),
+      where,
+      data,
+      find: (w) => this.findOne(w),
+      create: (d, savepoint) => this.unitOfWork.create(this.modelName, d, savepoint ? { trx: savepoint } : {}),
+    });
+  }
+
+  /**
+   * Loads the entity with this primary key, sets `data` on it and saves it (since 0.4.0): the same
+   * validation, hooks and changed-fields-only UPDATE as `entity.save()`. Returns the entity, or null
+   * when no row has that id. Bulk updates by filter: updateMany().
+   *
+   * @param {unknown} id
+   * @param {Record<string, unknown>} data
+   */
+  async update(id, data) {
+    const model = this.#model;
+    const filter = primaryKeyFilter(model, id, "update");
+    assertUpdateData(model, data);
+    const entity = await this.findOne(filter);
+    if (entity === null) return null;
+    for (const key of Object.keys(data)) entity[key] = data[key];
+    await entity.save();
+    return entity;
+  }
+
+  /**
+   * Every matching entity, in batches, in primary-key order (since 0.4.0); see the global
+   * Model.iterate(). Options: `batchSize` (default 1000), `limit`, `select`, `with`.
+   *
+   * Outside `client.transaction()` nothing keeps the entities, so memory stays flat however large
+   * the table; inside one, the transaction's identity map holds every entity read until it ends.
+   */
+  iterate(filter = {}, options = {}) {
+    return iterateBatches({ model: this.#model, filter, options, find: (f, o) => this.find(f, o) });
   }
 
   /**

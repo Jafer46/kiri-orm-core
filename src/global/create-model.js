@@ -25,6 +25,13 @@ import { primaryKeyOf } from "../models/primary-key.js";
 import { SaveDeletedError } from "./errors.js";
 import { resolveDb } from "../transaction/context.js";
 import { saveEntityLifecycle, deleteEntityLifecycle } from "../uow/lifecycle.js";
+import {
+  primaryKeyFilter,
+  assertUpdateData,
+  prepareFindOrCreate,
+  findOrCreateWith,
+  iterateBatches,
+} from "../crud/lookups.js";
 
 const assertKnownHooks = (name, hooks) => {
   for (const hookName of Object.keys(hooks)) {
@@ -167,6 +174,13 @@ export function defineMixin(name, definition) {
  * @property {(dataList: Record<string, unknown>[], options?: { trx?: object, chunkSize?: number }) => Promise<object[]>} createMany
  * @property {(filter?: Record<string, unknown>|unknown[], options?: object) => Promise<object[]>} find
  * @property {(filter?: Record<string, unknown>|unknown[], options?: object) => Promise<object|null>} findOne
+ * @property {(id: unknown, options?: object) => Promise<object|null>} findById
+ * @property {(filter?: Record<string, unknown>|unknown[], options?: { trx?: object }) => Promise<boolean>} exists
+ * @property {(field: string, filter?: Record<string, unknown>|unknown[], options?: object) => Promise<unknown[]>} pluck
+ * @property {(field: string, filter?: Record<string, unknown>|unknown[], options?: object) => Promise<unknown[]>} distinct
+ * @property {(where: Record<string, unknown>, defaults?: Record<string, unknown>, options?: { trx?: object }) => Promise<{ document: object, created: boolean }>} findOrCreate
+ * @property {(id: unknown, data: Record<string, unknown>, options?: { trx?: object }) => Promise<object|null>} update
+ * @property {(filter?: Record<string, unknown>|unknown[], options?: { batchSize?: number, limit?: number, select?: string[], with?: string[]|object, trx?: object }) => AsyncGenerator<object[]>} iterate
  * @property {(filter: Record<string, unknown>|unknown[], data: Record<string, unknown>) => Promise<number>} updateMany
  * @property {(filter: Record<string, unknown>|unknown[]) => Promise<number>} deleteMany
  * @property {(documents: object[], spec: string|string[]|object, options?: object) => Promise<object[]>} loadMany
@@ -446,6 +460,89 @@ function getOrCreateModelHandle(name) {
         withPrimaryKey(descriptor(), { ...options, limit: 1 }),
       );
       return results.length > 0 ? wrapDocument(results[0]) : null;
+    },
+
+    /**
+     * The document with this primary key, or null (since 0.4.0). Takes what findOne() takes.
+     * @param {unknown} id
+     * @param {{ trx?: import('knex').Knex.Transaction, select?: string[], with?: string[]|object }} [options]
+     */
+    async findById(id, options = {}) {
+      return handle.findOne(primaryKeyFilter(descriptor(), id, "findById"), options);
+    },
+
+    /** True if any row matches (since 0.4.0): one column of at most one row, no document built. */
+    async exists(filter = {}, options = {}) {
+      return repo().exists(filter, options);
+    },
+
+    /**
+     * One field's value from every matching row (since 0.4.0); plain values, nothing tracked.
+     * Takes `orderBy`, `limit`, `offset`, `trx`.
+     */
+    async pluck(field, filter = {}, options = {}) {
+      return repo().pluck(field, filter, options);
+    },
+
+    /** The different values of a field over the matching rows, sorted (since 0.4.0). See Repository.distinct(). */
+    async distinct(field, filter = {}, options = {}) {
+      return repo().distinct(field, filter, options);
+    },
+
+    /**
+     * The document matching `where`, else a new one created from `where` + `defaults` (since 0.4.0).
+     * `where` must include a unique key, which is what keeps two calls at once from both creating
+     * the row (see crud/lookups.js). Create hooks run when it creates.
+     *
+     *   const { document: tag, created } = await Tag.findOrCreate({ name: "urgent" }, { color: "red" });
+     *
+     * @param {Record<string, unknown>} where
+     * @param {Record<string, unknown>} [defaults] - extra field values, used only when creating
+     * @param {{ trx?: import('knex').Knex.Transaction }} [options]
+     * @returns {Promise<{ document: object, created: boolean }>}
+     */
+    async findOrCreate(where, defaults = {}, options = {}) {
+      const data = prepareFindOrCreate(descriptor(), where, defaults);
+      return findOrCreateWith({
+        db: resolveDb(getConnection(), options.trx),
+        where,
+        data,
+        find: (w) => handle.findOne(w, { trx: options.trx }),
+        create: (d, savepoint) => handle.create(d, { trx: savepoint ?? options.trx }),
+      });
+    },
+
+    /**
+     * Loads the document with this primary key, sets `data` on it and saves it (since 0.4.0): the
+     * same validation, hooks and changed-fields-only UPDATE as `doc.save()`. Returns the saved
+     * document, or null when no row has that id. For a bulk update by filter, or Value.increment(),
+     * use updateMany().
+     *
+     * @param {unknown} id
+     * @param {Record<string, unknown>} data
+     * @param {{ trx?: import('knex').Knex.Transaction }} [options]
+     */
+    async update(id, data, options = {}) {
+      const model = descriptor();
+      const filter = primaryKeyFilter(model, id, "update");
+      assertUpdateData(model, data);
+      const document = await handle.findOne(filter, { trx: options.trx });
+      if (document === null) return null;
+      for (const key of Object.keys(data)) document[key] = data[key];
+      await document.save({ trx: options.trx });
+      return document;
+    },
+
+    /**
+     * Every matching document, in batches, in primary-key order (since 0.4.0):
+     *
+     *   for await (const posts of Post.iterate({ published: true }, { batchSize: 500 })) { ... }
+     *
+     * Options: `batchSize` (default 1000), `limit`, `select`, `with`, `trx`. Each batch is one query
+     * that starts after the previous batch's last key, so deep batches cost what the first does.
+     */
+    iterate(filter = {}, options = {}) {
+      return iterateBatches({ model: descriptor(), filter, options, find: (f, o) => handle.find(f, o) });
     },
 
     /** @param {{ trx?: import('knex').Knex.Transaction }} [options] */
