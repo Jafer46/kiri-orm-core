@@ -26,6 +26,23 @@ import { splitValueExpressions } from "./value.js";
 import { translatingErrors } from "./database-errors.js";
 import { instrumentConnection } from "../dialect/transaction-guard.js";
 import { primaryKeyFilter, probeField, assertPluckField, iterateBatches } from "./lookups.js";
+import { versionFieldOf, withOnUpdateValues, VERSION_BUMP } from "../models/managed-fields.js";
+
+/**
+ * What every UPDATE also writes (since 0.4.0): `onUpdate` values (`updatedAt`) the data doesn't
+ * set, and +1 on the version field. The version is kiri's alone - a save passes VERSION_BUMP for it
+ * (with its own check); any other value from a caller is refused.
+ */
+function managedUpdateData(model, data) {
+  const withValues = withOnUpdateValues(model, data);
+  const versionField = versionFieldOf(model);
+  if (versionField === null) return withValues;
+  if (!Object.prototype.hasOwnProperty.call(withValues, versionField)) return { ...withValues, [versionField]: VERSION_BUMP };
+  if (withValues[versionField] !== VERSION_BUMP) {
+    throw new ValidationError(model.name, { [versionField]: [`is the version field of "${model.name}": kiri sets it (+1 on each write)`] });
+  }
+  return withValues;
+}
 
 /**
  * The CRUD surface for a single model. Every method speaks in field
@@ -538,6 +555,7 @@ export class Repository {
       });
     }
     assertPrimaryKeyUntouched(this.model, data);
+    data = managedUpdateData(this.model, data);
     // Value.increment()/decrement() become `col = col + ?` (since 0.2.0); the rest is validated as usual.
     const { plain, hasExpressions, toSet, expressions } = splitValueExpressions(this.model, data, this.fieldTypeRegistry);
     const { errors, values } = prepareWrite(

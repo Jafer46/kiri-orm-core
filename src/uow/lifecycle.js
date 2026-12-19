@@ -1,6 +1,10 @@
 import { diffEntity, ENTITY_META, originalValues, originalValue, markClean, revertSave } from "./entity.js";
 import { assertPrimaryKeyUntouched } from "../crud/prepare-write.js";
-import { SaveDeletedError } from "../global/errors.js";
+import { SaveDeletedError, StaleDocumentError } from "../global/errors.js";
+import { ValidationError } from "../crud/errors.js";
+import { modelRuleErrors, hasModelRules } from "../crud/rules.js";
+import { versionFieldOf, withOnUpdateValues, VERSION_BUMP } from "../models/managed-fields.js";
+import { primaryKeyOf } from "../models/primary-key.js";
 import { inTransactionIf } from "../transaction/context.js";
 import { queueAfterCommit, onRollback } from "../transaction/after-commit.js";
 
@@ -63,14 +67,22 @@ export async function runAfterHooks(hooks, modelName, db, event, record, ctx) {
  * @param {string} params.modelName
  * @param {import('./hooks.js').HookRegistry} [params.hooks]
  * @param {import('knex').Knex} params.db - already resolved (explicit trx / ambient / connection)
- * @param {(db: import('knex').Knex, changes: Record<string, unknown>) => Promise<number>} params.write - the UPDATE; returns rows affected
+ * Since 0.4.0, after the before-hooks: the model's `validate` rules run on the document (a refusal
+ * is a ValidationError and nothing is written), `onUpdate` fields (`updatedAt`) get their value,
+ * and with a `version` field the UPDATE only matches the row at the version that was read - and
+ * adds 1 to it; if another save got there first, nothing is written and StaleDocumentError says so.
+ *
+ * @param {(db: import('knex').Knex, changes: Record<string, unknown>, guard?: Record<string, unknown>) => Promise<number>} params.write -
+ *   the UPDATE of the row, also matching `guard` (the version) when given; returns rows affected
+ * @param {(db: import('knex').Knex, field: string) => Promise<unknown[]>} [params.read] - one field
+ *   of the row as it is now ([] when it's gone): tells a stale save from a deleted row
  */
-export async function saveEntityLifecycle({ entity, model, modelName, hooks, db, write }) {
+export async function saveEntityLifecycle({ entity, model, modelName, hooks, db, write, read }) {
   const dirty = diffEntity(entity, model);
   if (Object.keys(dirty).length === 0) return entity;
 
   // No hooks on this model: the UPDATE alone, no hook context or snapshot copy (since 0.2.0).
-  if (!(hooks?.has(modelName) ?? false)) return saveWithoutHooks(entity, model, modelName, db, write, dirty);
+  if (!(hooks?.has(modelName) ?? false)) return saveWithoutHooks(entity, model, modelName, db, write, read, dirty);
 
   const originalSnapshot = originalValues(entity);
 
@@ -90,9 +102,8 @@ export async function saveEntityLifecycle({ entity, model, modelName, hooks, db,
         }
         assertPrimaryKeyUntouched(model, dirty);
       }
-
-      const affected = await write(conn, dirty);
-      if (!affected) throw saveDeletedError(entity, modelName);
+      await checkModelRules(model, entity, ctx);
+      await writeTracked({ entity, model, modelName, conn, write, read, dirty });
       // Dirty's final values onto both the document and its snapshot (a hook may have added some).
       const before = {};
       for (const [key, value] of Object.entries(dirty)) {
@@ -123,15 +134,63 @@ function saveDeletedError(entity, modelName) {
   );
 }
 
+/**
+ * The UPDATE of a document's changes, with what kiri manages (since 0.4.0): `onUpdate` values for
+ * fields the save doesn't set, and the version check. On return `dirty` holds every value written,
+ * the new version included, for the caller to put on the document.
+ */
+async function writeTracked({ entity, model, modelName, conn, write, read, dirty }) {
+  Object.assign(dirty, withOnUpdateValues(model, dirty));
+  const versionField = versionFieldOf(model);
+  if (versionField === null) {
+    if (!(await write(conn, dirty))) throw saveDeletedError(entity, modelName);
+    return;
+  }
+  if (Object.prototype.hasOwnProperty.call(dirty, versionField)) {
+    throw new ValidationError(modelName, { [versionField]: [`is the version field of "${modelName}": kiri sets it (+1 on each save)`] });
+  }
+  const expected = originalValue(entity, versionField);
+  const affected = await write(conn, { ...dirty, [versionField]: VERSION_BUMP }, { [versionField]: expected });
+  if (!affected) throw await staleOrDeleted({ entity, model, modelName, conn, read, versionField, expected, action: "save()" });
+  dirty[versionField] = expected + 1;
+}
+
+/** Why a version-checked write matched no row: someone saved it since (stale), or it's gone. */
+async function staleOrDeleted({ entity, model, modelName, conn, read, versionField, expected, action }) {
+  const [actual] = read ? await read(conn, versionField) : [];
+  if (actual === undefined) return action === "save()" ? saveDeletedError(entity, modelName) : null;
+  const id = entity[primaryKeyOf(model)];
+  return new StaleDocumentError(
+    `${action} on "${modelName}" (id ${id}) was refused: the row was saved by someone else since this document was read ` +
+      `(version ${expected}, now ${actual}). Nothing was written: read it again and apply the change to what it holds now.`,
+    { model: modelName, id, expected, actual }
+  );
+}
+
+/** The model's `validate` rules on the document about to be saved (since 0.4.0). */
+async function checkModelRules(model, entity, ctx) {
+  if (!hasModelRules(model)) return;
+  const errors = await modelRuleErrors(model, entity, ctx);
+  if (errors) throw new ValidationError(model.name, errors);
+}
+
 /** saveEntityLifecycle() for a model without hooks: same result, less work. */
-async function saveWithoutHooks(entity, model, modelName, db, write, dirty) {
+async function saveWithoutHooks(entity, model, modelName, db, write, read, dirty) {
   const before = {};
   for (const key of Object.keys(dirty)) before[key] = originalValue(entity, key);
   try {
     assertPrimaryKeyUntouched(model, dirty); // refused like any failure: the document goes back
-    const affected = await write(db, dirty);
-    if (!affected) throw saveDeletedError(entity, modelName);
-    for (const [key, value] of Object.entries(dirty)) markClean(entity, key, value);
+    if (hasModelRules(model)) {
+      await checkModelRules(model, entity, hookContext(db, "update", { isNew: false, changes: { ...dirty }, original: originalValues(entity), model: modelName }));
+    }
+    await writeTracked({ entity, model, modelName, conn: db, write, read, dirty });
+    for (const [key, value] of Object.entries(dirty)) {
+      if (!(key in before)) {
+        before[key] = originalValue(entity, key); // onUpdate / version: written too, put back on rollback
+        entity[key] = value;
+      }
+      markClean(entity, key, value);
+    }
     // A rollback of the transaction this ran in undoes the UPDATE: the document goes back with it.
     onRollback(db, () => revertSave(entity, before));
   } catch (error) {
@@ -150,12 +209,25 @@ async function saveWithoutHooks(entity, model, modelName, db, write, dirty) {
  *
  * @returns {Promise<number>} rows deleted
  */
-export async function deleteEntityLifecycle({ entity, modelName, hooks, db, write }) {
-  if (!(hooks?.has(modelName) ?? false)) return write(db);
+export async function deleteEntityLifecycle({ entity, model, modelName, hooks, db, write, read }) {
+  // With a version field (since 0.4.0) the DELETE only matches the row at the version that was read:
+  // deleting a row someone else just changed would lose their change too.
+  const versionField = model ? versionFieldOf(model) : null;
+  const remove = async (conn) => {
+    if (versionField === null) return write(conn);
+    const expected = originalValue(entity, versionField);
+    const affected = await write(conn, { [versionField]: expected });
+    if (!affected) {
+      const stale = await staleOrDeleted({ entity, model, modelName, conn, read, versionField, expected, action: "delete()" });
+      if (stale) throw stale;
+    }
+    return affected;
+  };
+  if (!(hooks?.has(modelName) ?? false)) return remove(db);
   return inTransactionIf(hooks?.has(modelName) ?? false, db, async (conn) => {
     const ctx = hookContext(conn, "delete", { isNew: false, original: originalValues(entity), model: modelName });
     if (hooks) await hooks.run(modelName, "beforeDelete", entity, ctx);
-    const affected = await write(conn);
+    const affected = await remove(conn);
     await runAfterHooks(hooks, modelName, conn, "delete", entity, ctx);
     return affected;
   });

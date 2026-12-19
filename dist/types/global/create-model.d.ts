@@ -206,6 +206,10 @@ export type Model = {
  * @param {string[]} [schema.mixins] - abstract models (see defineMixin) whose fields this model includes
  * @param {string} [schema.origin]
  * @param {Partial<Record<typeof HOOK_NAMES[number], Function|Function[]>>} [schema.hooks]
+ * @param {(record: Record<string, unknown>, ctx: object) => Record<string, string[]>|Promise<Record<string, string[]>>} [schema.validate] -
+ *   a rule across fields (since 0.4.0): messages per field, {} when the record is valid
+ * @param {boolean|{ createdAt?: string|false, updatedAt?: string|false }} [schema.timestamps] - since 0.4.0
+ * @param {boolean|string} [schema.version] - an integer field for optimistic locking (since 0.4.0)
  * @returns {Model}
  */
 export declare function createModel(name: string, schema: {
@@ -215,4 +219,10 @@ export declare function createModel(name: string, schema: {
     mixins?: string[];
     origin?: string;
     hooks?: Partial<Record<typeof HOOK_NAMES[number], Function | Function[]>>;
+    validate?: (record: Record<string, unknown>, ctx: object) => Record<string, string[]> | Promise<Record<string, string[]>>;
+    timestamps?: boolean | {
+        createdAt?: string | false;
+        updatedAt?: string | false;
+    };
+    version?: boolean | string;
 }): Model;

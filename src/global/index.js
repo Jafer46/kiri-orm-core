@@ -11,4 +11,4 @@ export { withIdentityMap } from "./identity-scope.js";
 export { diffModels, migrateModels, getDefaultModelRegistry } from "./migrate.js";
 export { generateModelDTOs, generateAllModelDTOs, generateModelJSDoc } from "./dto.js";
 export { __resetGlobalStateForTests } from "./state.js";
-export { SaveDeletedError } from "./errors.js";
+export { SaveDeletedError, StaleDocumentError } from "./errors.js";

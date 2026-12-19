@@ -51,6 +51,19 @@ export function defineField(options, registry = defaultFieldTypeRegistry) {
     ...options,
   };
 
+  // Since 0.4.0: a rule of its own (returns string[]), a value for writes that change the row, and
+  // the optimistic-locking marker the model's `version` option sets.
+  for (const key of ["validate", "onUpdate"]) {
+    if (options[key] !== undefined && typeof options[key] !== "function") {
+      throw new InvalidFieldDefinitionError(`\`${key}\` must be a function`);
+    }
+  }
+  if (options.version !== undefined && options.version !== false) {
+    if (options.version !== true || options.type !== "integer") {
+      throw new InvalidFieldDefinitionError("`version: true` marks an integer field kiri keeps for optimistic locking (use the model's `version` option)");
+    }
+  }
+
   if (typeof typeDef.validateOptions === "function") {
     const errors = typeDef.validateOptions(field);
     if (errors.length > 0) {

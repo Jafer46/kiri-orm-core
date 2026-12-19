@@ -228,7 +228,8 @@ export class UnitOfWork {
       modelName,
       hooks: this.hooks,
       db: resolveDb(this.db, options.trx ?? this.trx),
-      write: (conn, changes) => repo.update({ [pk]: id }, changes, { ...options, trx: conn.isTransaction ? conn : options.trx }),
+      write: (conn, changes, guard) => repo.update({ [pk]: id, ...guard }, changes, { ...options, trx: conn.isTransaction ? conn : options.trx }),
+      read: (conn, field) => repo.pluck(field, { [pk]: id }, { trx: conn.isTransaction ? conn : options.trx }),
     });
   }
 
@@ -246,10 +247,12 @@ export class UnitOfWork {
     const id = originalValue(entity, pk);
     await deleteEntityLifecycle({
       entity,
+      model,
       modelName,
       hooks: this.hooks,
       db: resolveDb(this.db, options.trx ?? this.trx),
-      write: (conn) => repo.delete({ [pk]: id }, { ...options, trx: conn.isTransaction ? conn : options.trx }),
+      write: (conn, guard) => repo.delete({ [pk]: id, ...guard }, { ...options, trx: conn.isTransaction ? conn : options.trx }),
+      read: (conn, field) => repo.pluck(field, { [pk]: id }, { trx: conn.isTransaction ? conn : options.trx }),
     });
     this.identityMap.delete(this.#identityKey(modelName, id));
     return true;

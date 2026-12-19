@@ -57,15 +57,24 @@ export declare function runAfterHooks(hooks: any, modelName: any, db: any, event
  * @param {string} params.modelName
  * @param {import('./hooks.js').HookRegistry} [params.hooks]
  * @param {import('knex').Knex} params.db - already resolved (explicit trx / ambient / connection)
- * @param {(db: import('knex').Knex, changes: Record<string, unknown>) => Promise<number>} params.write - the UPDATE; returns rows affected
+ * Since 0.4.0, after the before-hooks: the model's `validate` rules run on the document (a refusal
+ * is a ValidationError and nothing is written), `onUpdate` fields (`updatedAt`) get their value,
+ * and with a `version` field the UPDATE only matches the row at the version that was read - and
+ * adds 1 to it; if another save got there first, nothing is written and StaleDocumentError says so.
+ *
+ * @param {(db: import('knex').Knex, changes: Record<string, unknown>, guard?: Record<string, unknown>) => Promise<number>} params.write -
+ *   the UPDATE of the row, also matching `guard` (the version) when given; returns rows affected
+ * @param {(db: import('knex').Knex, field: string) => Promise<unknown[]>} [params.read] - one field
+ *   of the row as it is now ([] when it's gone): tells a stale save from a deleted row
  */
-export declare function saveEntityLifecycle({ entity, model, modelName, hooks, db, write }: {
+export declare function saveEntityLifecycle({ entity, model, modelName, hooks, db, write, read }: {
     entity: Record<string, unknown>;
     model: import('../models/define-model.js').ModelDescriptor;
     modelName: string;
     hooks?: import('./hooks.js').HookRegistry;
     db: import('knex').Knex;
-    write: (db: import('knex').Knex, changes: Record<string, unknown>) => Promise<number>;
+    write: (db: import('knex').Knex, changes: Record<string, unknown>, guard?: Record<string, unknown>) => Promise<number>;
+    read?: (db: import('knex').Knex, field: string) => Promise<unknown[]>;
 }): Promise<any>;
 /**
  * Deletes a tracked document - shared by the global API's `doc.delete()` and UnitOfWork. Hooks and
@@ -73,10 +82,12 @@ export declare function saveEntityLifecycle({ entity, model, modelName, hooks, d
  *
  * @returns {Promise<number>} rows deleted
  */
-export declare function deleteEntityLifecycle({ entity, modelName, hooks, db, write }: {
+export declare function deleteEntityLifecycle({ entity, model, modelName, hooks, db, write, read }: {
     db: any;
     entity: any;
     hooks: any;
+    model: any;
     modelName: any;
+    read: any;
     write: any;
 }): Promise<number>;

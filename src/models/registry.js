@@ -3,6 +3,7 @@ import { defaultNamingStrategy } from "./naming.js";
 import { defaultFieldTypeRegistry } from "../fields/default-registry.js";
 import { InvalidModelDefinitionError, ModelConflictError, UnknownModelError } from "./errors.js";
 import { META_TABLE_PREFIX } from "../meta/reserved-tables.js";
+import { expandManagedFields } from "./managed-fields.js";
 import { classifyDefinition, collectMixinNames, dependentsOf, foldModel, layerLabel, requirementsOf } from "./inheritance.js";
 
 /**
@@ -64,7 +65,8 @@ export class ModelRegistry {
    */
   define(options, meta = {}) {
     const { kind, name } = classifyDefinition(options);
-    const layer = { kind, def: options, origin: meta.origin ?? null };
+    // `timestamps` / `version` become ordinary fields of this layer (since 0.4.0).
+    const layer = { kind, def: expandManagedFields(options), origin: meta.origin ?? null };
 
     if (kind !== "extension") {
       if (this.#specs.has(name) || this.#pending.some((p) => p.layer.kind !== "extension" && p.layer.def.name === name)) {
@@ -102,6 +104,7 @@ export class ModelRegistry {
       fields: { ...model.fields, ...(model.computed ?? {}) },
       relations: { ...model.relations },
       constraints: { unique: (model.constraints?.unique ?? []).map((c) => [...c.fields]), index: (model.constraints?.index ?? []).map((c) => [...c.fields]) },
+      ...(model.validate ? { validate: [...model.validate] } : {}),
     };
     this.#specs.set(model.name, { abstract: false, layers: [{ kind: "primary", def, origin: null }] });
     this.#models.set(model.name, model);
@@ -250,7 +253,7 @@ export class ModelRegistry {
       try {
         folded = foldModel(name, candidate);
         const descriptor = defineModel(
-          { name, table: spec.abstract ? undefined : folded.table, primaryKey: folded.primaryKey, fields: folded.fields, relations: folded.relations, constraints: folded.constraints },
+          { name, table: spec.abstract ? undefined : folded.table, primaryKey: folded.primaryKey, fields: folded.fields, relations: folded.relations, constraints: folded.constraints, validate: folded.validate.length > 0 ? folded.validate : undefined },
           this.#namingStrategy,
           this.#fieldTypeRegistry
         );

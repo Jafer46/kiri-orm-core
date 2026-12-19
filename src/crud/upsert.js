@@ -1,4 +1,6 @@
 import { prepareWrite } from "./prepare-write.js";
+import { modelRuleErrors, hasModelRules } from "./rules.js";
+import { versionFieldOf, onUpdateFieldsOf } from "../models/managed-fields.js";
 import { ValidationError } from "./errors.js";
 import { toRow, fromRow } from "./row-mapping.js";
 import { serializeJsonFields, rowsPerStatement, chunkArray } from "./insert-many.js";
@@ -74,6 +76,10 @@ export async function upsertRecords(runtime, model, dataList, options = {}) {
       }
       if (hooks?.has(model.name, ["beforeSave"])) await hooks.run(model.name, "beforeSave", data, hookContext(db, "upsert", { isNew: undefined, changes: data, model: model.name }));
       const { errors: fieldErrors, values } = prepareWrite(model, data, { partial: false }, fieldTypeRegistry);
+      if (Object.keys(fieldErrors).length === 0 && hasModelRules(model)) {
+        const ruleErrors = await modelRuleErrors(model, values, hookContext(db, "upsert", { isNew: undefined, changes: values, model: model.name }));
+        if (ruleErrors) Object.assign(fieldErrors, ruleErrors); // since 0.4.0
+      }
       for (const [field, messages] of Object.entries(fieldErrors)) errors[`${labels[i]}${labels[i] ? "." : ""}${field}`] = messages;
       const provided = Object.keys(data).filter((key) => key in model.fields);
       rows.push({ data, values, provided, key: keyOf(conflict, values) });
@@ -103,7 +109,7 @@ export async function upsertRecords(runtime, model, dataList, options = {}) {
       let query = db(model.tableName)
         .insert(chunk.map((r) => toRow(model, serializeJsonFields(model, r.values, fieldTypeRegistry))))
         .onConflict(conflictColumns);
-      query = updateFields === null ? query.ignore() : query.merge(updateFields.map((f) => model.columns[f]));
+      query = updateFields === null ? query.ignore() : query.merge(mergeSet(db, model, updateFields));
       const returned = await (postgres ? query.returning(["*", db.raw("(xmax = 0) as ??", [INSERTED])]) : query.returning("*"));
       for (const row of returned) {
         const inserted = postgres ? Boolean(row[INSERTED]) : null;
@@ -159,6 +165,23 @@ function resolveConflict(model, conflictOption) {
     );
   }
   return conflict;
+}
+
+/**
+ * The SET of an upsert's update: each field from the new row (`excluded`), plus what kiri manages
+ * on every update (since 0.4.0) - `onUpdate` fields (`updatedAt`) take the new row's value, which
+ * their default set to now, and the version field adds 1 to the row's own. `createdAt` is not
+ * among them: an update keeps when the row was created.
+ */
+function mergeSet(db, model, updateFields) {
+  const set = {};
+  for (const f of updateFields) set[model.columns[f]] = db.raw("excluded.??", [model.columns[f]]);
+  for (const [f] of onUpdateFieldsOf(model)) {
+    if (!(model.columns[f] in set)) set[model.columns[f]] = db.raw("excluded.??", [model.columns[f]]);
+  }
+  const versionField = versionFieldOf(model);
+  if (versionField !== null) set[model.columns[versionField]] = db.raw("??.?? + 1", [model.tableName, model.columns[versionField]]);
+  return set;
 }
 
 function resolveUpdate(model, updateOption, rows, conflict, pk) {

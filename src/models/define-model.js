@@ -209,6 +209,15 @@ export function defineModel(
 
   const constraints = defineConstraints(options.name, tableName, options.constraints, fields, columns);
 
+  const versionFields = Object.keys(fields).filter((f) => fields[f].version === true);
+  if (versionFields.length > 1) {
+    throw new InvalidModelDefinitionError(`Model "${options.name}": only one version field per model (${versionFields.join(", ")})`);
+  }
+  const rules = options.validate === undefined ? [] : [].concat(options.validate);
+  if (rules.some((rule) => typeof rule !== "function")) {
+    throw new InvalidModelDefinitionError(`Model "${options.name}": \`validate\` must be a function (or a list of them)`);
+  }
+
   return Object.freeze({
     name: options.name,
     tableName,
@@ -218,5 +227,6 @@ export function defineModel(
     relations: Object.freeze(relations),
     computed: Object.freeze(computed),
     constraints,
+    ...(rules.length > 0 ? { validate: Object.freeze(rules) } : {}),
   });
 }

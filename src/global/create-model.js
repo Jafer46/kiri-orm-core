@@ -115,11 +115,11 @@ function addMixinHooks(mixinName, hooks) {
  * @returns {Model}
  */
 export function extendModel(name, extension = {}) {
-  const { fields, relations, mixins, hooks, origin, constraints } = extension;
+  const { fields, relations, mixins, hooks, origin, constraints, validate, timestamps, version } = extension;
   const targetIsMixin = state.registry.isAbstract(name);
   if (hooks && !targetIsMixin) assertKnownHooks(name, hooks); // before anything is registered
   state.registry.define(
-    { extend: name, fields, relations, mixins, constraints },
+    { extend: name, fields, relations, mixins, constraints, validate, timestamps, version },
     { origin },
   );
   if (targetIsMixin) addMixinHooks(name, hooks);
@@ -158,9 +158,9 @@ export function extendModel(name, extension = {}) {
  * @param {string} [definition.origin]
  */
 export function defineMixin(name, definition) {
-  const { fields, relations, mixins, hooks, origin, constraints, primaryKey } = definition;
+  const { fields, relations, mixins, hooks, origin, constraints, primaryKey, validate, timestamps, version } = definition;
   state.registry.define(
-    { name, abstract: true, fields, relations, mixins, constraints, primaryKey },
+    { name, abstract: true, fields, relations, mixins, constraints, primaryKey, validate, timestamps, version },
     { origin },
   );
   addMixinHooks(name, hooks);
@@ -230,14 +230,18 @@ export function defineMixin(name, definition) {
  * @param {string[]} [schema.mixins] - abstract models (see defineMixin) whose fields this model includes
  * @param {string} [schema.origin]
  * @param {Partial<Record<typeof HOOK_NAMES[number], Function|Function[]>>} [schema.hooks]
+ * @param {(record: Record<string, unknown>, ctx: object) => Record<string, string[]>|Promise<Record<string, string[]>>} [schema.validate] -
+ *   a rule across fields (since 0.4.0): messages per field, {} when the record is valid
+ * @param {boolean|{ createdAt?: string|false, updatedAt?: string|false }} [schema.timestamps] - since 0.4.0
+ * @param {boolean|string} [schema.version] - an integer field for optimistic locking (since 0.4.0)
  * @returns {Model}
  */
 export function createModel(name, schema) {
-  const { fields, relations, hooks, table, mixins, origin, constraints, primaryKey } = schema;
+  const { fields, relations, hooks, table, mixins, origin, constraints, primaryKey, validate, timestamps, version } = schema;
   // Returns null (rather than throwing) if `mixins` names a model that doesn't exist yet: the
   // model then simply waits for it. Either way the Model below works once everything is defined.
   const descriptorNow = state.registry.define(
-    { name, table, fields, relations, mixins, constraints, primaryKey },
+    { name, table, fields, relations, mixins, constraints, primaryKey, validate, timestamps, version },
     { origin },
   );
 
@@ -350,7 +354,8 @@ function getOrCreateModelHandle(name) {
       modelName: name,
       hooks: state.hooks,
       db: resolveDb(getConnection(), options.trx),
-      write: (conn, changes) => repo().update({ [key]: id }, changes, { ...options, trx: conn.isTransaction ? conn : options.trx }),
+      write: (conn, changes, guard) => repo().update({ [key]: id, ...guard }, changes, { ...options, trx: conn.isTransaction ? conn : options.trx }),
+      read: (conn, field) => repo().pluck(field, { [key]: id }, { trx: conn.isTransaction ? conn : options.trx }),
     });
   }
 
@@ -359,10 +364,12 @@ function getOrCreateModelHandle(name) {
     const id = originalValue(entity, key);
     await deleteEntityLifecycle({
       entity,
+      model: descriptor(),
       modelName: name,
       hooks: state.hooks,
       db: resolveDb(getConnection(), options.trx),
-      write: (conn) => repo().delete({ [key]: id }, { ...options, trx: conn.isTransaction ? conn : options.trx }),
+      write: (conn, guard) => repo().delete({ [key]: id, ...guard }, { ...options, trx: conn.isTransaction ? conn : options.trx }),
+      read: (conn, field) => repo().pluck(field, { [key]: id }, { trx: conn.isTransaction ? conn : options.trx }),
     });
     currentIdentityMap()?.delete(identityKey(id));
     return true;

@@ -5,6 +5,7 @@ import { AUTO_INCREMENT } from "../fields/auto-id.js";
 import { defaultFieldTypeRegistry } from "../fields/default-registry.js";
 import { primaryKeyOf } from "../models/primary-key.js";
 import { ValidationError } from "./errors.js";
+import { fieldRuleMessages } from "./rules.js";
 
 /**
  * Validates and casts a plain `{ fieldName: value }` object against a
@@ -43,6 +44,10 @@ export function prepareWrite(model, data, options = {}, fieldTypeRegistry = defa
 
   for (const [fieldName, field] of Object.entries(model.fields)) {
     const provided = Object.prototype.hasOwnProperty.call(data, fieldName);
+    if (provided && field.version === true) {
+      errors[fieldName] = [`is the version field of "${model.name}": kiri sets it (1 on create, +1 on each write)`];
+      continue;
+    }
 
     let value;
     if (provided) {
@@ -66,6 +71,10 @@ export function prepareWrite(model, data, options = {}, fieldTypeRegistry = defa
     }
 
     const fieldErrors = validateValue(field, value, fieldTypeRegistry);
+    // The field's own rule (since 0.4.0) - after the built-in checks pass, on a value that is there.
+    if (fieldErrors.length === 0 && field.validate && value !== null && value !== undefined) {
+      fieldErrors.push(...fieldRuleMessages(model, fieldName, field, value));
+    }
     if (fieldErrors.length > 0) {
       errors[fieldName] = fieldErrors;
       continue;

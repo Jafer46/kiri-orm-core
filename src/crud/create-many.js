@@ -1,4 +1,5 @@
 import { prepareWrite } from "./prepare-write.js";
+import { modelRuleErrors, hasModelRules } from "./rules.js";
 import { ValidationError } from "./errors.js";
 import { chunkArray, insertRecords, rowsPerStatement } from "./insert-many.js";
 import { castValue } from "../fields/cast-value.js";
@@ -171,6 +172,12 @@ async function prepareLevel(ctx, model, dataList, labels) {
       resolveTarget(ctx, model, relationName); // fail on a bad relation definition now, not mid-transaction
       commands ??= {};
       commands[relationName] = ops;
+    }
+
+    // The model's own rules (since 0.4.0), on the complete, cast record - once its fields are valid.
+    if (Object.keys(fieldErrors).length === 0 && hasModelRules(model)) {
+      const ruleErrors = await modelRuleErrors(model, values, hookContext(ctx.db, "create", { isNew: true, changes: values, model: model.name }));
+      if (ruleErrors) Object.assign(fieldErrors, ruleErrors);
     }
 
     if (Object.keys(fieldErrors).length > 0) {
