@@ -182,6 +182,20 @@ function arrayContains(qb, column, field, element) {
 }
 
 /**
+ * A polymorphic belongsTo (since 0.4.0) points into a different table per row, so a filter can't
+ * follow it into one: refused with what to write instead.
+ */
+function refusePolymorphicTarget(model, relationName, relation, field) {
+  if (!relation.polymorphic || relation.type !== "belongsTo") return;
+  const { typeField } = relation.polymorphic;
+  throw new DomainValidationError(
+    `"${field}" in domain for model "${model.name}": "${relationName}" is polymorphic - each row points into the model ` +
+      `its "${typeField}" names - so a filter can't follow it. Filter on "${typeField}" and "${relation.foreignKey}", ` +
+      `or from the owner's side (its polymorphic hasMany).`
+  );
+}
+
+/**
  * A related model's default scope / soft delete as domain terms ([] when it has none), with a guard
  * against two scopes that each reach the other's model forever.
  */
@@ -225,11 +239,15 @@ function compileExistence(node, model, relation, fieldTypeRegistry, modelRegistr
       `["${relationName}", "${node.op}", ...] takes a domain over "${relation.model}" as its value ([] for any related row), got ${JSON.stringify(node.value)}`
     );
   }
+  refusePolymorphicTarget(model, relationName, relation, relationName);
   const relatedModel = modelRegistry.getModel(relation.model);
   const alias = `kiri_has_${++existenceAliases}`;
   // The related rows that count: those the conditions match and the related model's own default
   // scope / soft delete let through (since 0.4.0) - "has none" ignores a soft-deleted comment.
-  const relatedScope = relatedScopeTerms(relatedModel, modelRegistry, expanding);
+  const relatedScope = [
+    ...relatedScopeTerms(relatedModel, modelRegistry, expanding),
+    ...(relation.polymorphic ? [[relation.polymorphic.typeField, "=", model.name]] : []), // an owner's polymorphic relation
+  ];
   const conditions = relatedScope.length === 0 ? node.value : node.value.length === 0 ? relatedScope : [node.value, ...relatedScope];
   const inner = compileNode(parseDomain(conditions), relatedModel, fieldTypeRegistry, modelRegistry, relatedScope.length ? [...expanding, `scope:${relatedModel.name}`] : expanding, alias);
   const notExists = node.op === "has none";
@@ -323,6 +341,7 @@ function compileRelationLeaf(node, model, fieldTypeRegistry, modelRegistry, expa
     );
   }
 
+  refusePolymorphicTarget(model, relationName, relation, node.field);
   const relatedModel = modelRegistry.getModel(relation.model);
   const innerLeaf = { type: "leaf", field: restPath, op: node.op, value: node.value };
   // Compiled EAGERLY, not deferred inside a closure - this is what
@@ -339,7 +358,10 @@ function compileRelationLeaf(node, model, fieldTypeRegistry, modelRegistry, expa
   // The related model's own default scope / soft delete (since 0.4.0): a soft-deleted author is no
   // match for "author.name", as it is missing from post.author.
   const scopeCondition = relatedScopeCondition(relatedModel, fieldTypeRegistry, modelRegistry, expanding);
-  const innerCondition = scopeCondition ? (qb) => qb.where(leafCondition).where(scopeCondition) : leafCondition;
+  // An owner's polymorphic hasMany / hasOne (since 0.4.0): only the rows whose type names this model.
+  const typeColumn = relation.polymorphic ? relatedModel.columns[relation.polymorphic.typeField] : null;
+  const filtered = scopeCondition ? (qb) => qb.where(leafCondition).where(scopeCondition) : leafCondition;
+  const innerCondition = typeColumn ? (qb) => qb.where(filtered).where(typeColumn, model.name) : filtered;
 
   // Each subquery leaves NULL keys out (since 0.4.0). An IN never matches a NULL anyway, but under a
   // `!` the IN becomes NOT IN, and a NOT IN whose list holds a NULL is never true: before,

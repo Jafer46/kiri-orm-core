@@ -94,7 +94,7 @@ export function objectFilterToDomain(model, filter, modelRegistry) {
       if ((op === "has" || op === "has none") && isPlainObject(operand)) {
         // The related rows' filter, written as an object too.
         const relation = model.relations?.[key];
-        const related = relation && modelRegistry ? modelRegistry.getModel(relation.model) : null;
+        const related = relation?.model && modelRegistry ? modelRegistry.getModel(relation.model) : null;
         operand = related ? objectFilterToDomain(related, operand, modelRegistry) : Object.entries(operand).map(([f, v]) => [f, "=", v]);
       }
       if ((op === "has" || op === "has none") && operand === true) operand = [];

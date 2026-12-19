@@ -3,9 +3,9 @@ declare const ON_DELETE_ACTIONS: string[];
 export type RelationDescriptor = {
     type: "hasOne" | "hasMany" | "belongsTo" | "belongsToMany";
     /**
-     * - the related model's name
+     * - the related model's name (absent on a polymorphic belongsTo)
      */
-    model: string;
+    model?: string;
     /**
      * - see per-type notes below
      */
@@ -30,17 +30,29 @@ export type RelationDescriptor = {
      * - belongsTo only; `false` = no database foreign key (default: true)
      */
     constraint?: boolean;
+    /**
+     * - since 0.4.0. On a belongsTo (which then has
+     * no `model`): the field naming each row's owner model. On a hasMany / hasOne: the child's type field, so
+     * only rows naming this model are related. `models` (belongsTo only): extra owners its onDelete applies to.
+     */
+    polymorphic?: {
+        typeField: string;
+        models?: string[];
+    };
 };
 /**
  * @typedef {Object} RelationDescriptor
  * @property {"hasOne"|"hasMany"|"belongsTo"|"belongsToMany"} type
- * @property {string} model - the related model's name
+ * @property {string} [model] - the related model's name (absent on a polymorphic belongsTo)
  * @property {string} foreignKey - see per-type notes below
  * @property {string} [through] - belongsToMany only: the pivot table name
  * @property {string} [otherKey] - belongsToMany only: the pivot column referencing the related model
  * @property {string} localKey - defaults to the referenced model's primary key (see resolveLocalKey()); see per-type notes below
  * @property {"restrict"|"cascade"|"setNull"} [onDelete] - belongsTo only; see define-relation.js's docstring
  * @property {boolean} [constraint] - belongsTo only; `false` = no database foreign key (default: true)
+ * @property {{typeField: string, models?: string[]}} [polymorphic] - since 0.4.0. On a belongsTo (which then has
+ *   no `model`): the field naming each row's owner model. On a hasMany / hasOne: the child's type field, so
+ *   only rows naming this model are related. `models` (belongsTo only): extra owners its onDelete applies to.
  */
 /**
  * Defines one relation. Direction matters and is easy to get backwards,

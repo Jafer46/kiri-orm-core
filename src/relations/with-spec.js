@@ -160,6 +160,18 @@ function validate(model, modelRegistry, tree, fieldTypeRegistry) {
   for (const [name, node] of tree) {
     const relation = model.relations?.[name];
     if (!relation) throw new RelationError(`Unknown relation "${name}" on model "${model.name}"`);
+    // A polymorphic belongsTo (since 0.4.0) reaches a different model per row, so options that
+    // name fields (select, where, with, orderBy) have no single model to be checked against.
+    if (relation.polymorphic && relation.type === "belongsTo") {
+      const named = ["select", "where", "orderBy", "limit", "offset"].filter((key) => node[key] !== undefined && node[key] !== null);
+      if (named.length > 0 || node.with.size > 0) {
+        throw new RelationError(
+          `relation "${name}" on model "${model.name}" is polymorphic (each row points into the model its "${relation.polymorphic.typeField}" names), ` +
+            `so it loads as is: ${[...named, ...(node.with.size > 0 ? ["with"] : [])].join(", ")} can't be given for it`
+        );
+      }
+      continue;
+    }
     const relatedModel = modelRegistry.getModel(relation.model); // throws UnknownModelError if missing
     node.select = normalizeSelect(relatedModel, node.select);
 
@@ -178,7 +190,14 @@ function validate(model, modelRegistry, tree, fieldTypeRegistry) {
     if (node.limit !== undefined || node.offset !== undefined) validatePaging(relatedModel, { limit: node.limit, offset: node.offset });
     // The related model's default scope / soft delete join the entry's `where` (since 0.4.0): every
     // way relations are loaded (a direct find, a joined pivot read, a per-parent window) reads these.
-    const scoped = scopedFilter(relatedModel, finalWhere(node.where, relatedModel, modelRegistry) ?? {}, node.scope, modelRegistry);
+    // An owner's polymorphic hasMany / hasOne (since 0.4.0) reads only the rows whose type names it.
+    let own = finalWhere(node.where, relatedModel, modelRegistry) ?? {};
+    if (relation.polymorphic) {
+      const typeTerm = [relation.polymorphic.typeField, "=", model.name];
+      const base = Array.isArray(own) ? own : objectFilterToDomain(relatedModel, own, modelRegistry);
+      own = base.length === 0 ? [typeTerm] : [base, typeTerm];
+    }
+    const scoped = scopedFilter(relatedModel, own, node.scope, modelRegistry);
     node.where = isEmptyFilter(scoped) ? undefined : scoped;
     if (node.where !== undefined) {
       try {
@@ -222,6 +241,10 @@ export function parentKeysNeeded(model, modelRegistry, tree) {
   const keys = [];
   for (const name of tree.keys()) {
     const relation = model.relations[name];
+    if (relation.polymorphic && relation.type === "belongsTo") {
+      keys.push(relation.foreignKey, relation.polymorphic.typeField); // which row, of which model
+      continue;
+    }
     const relatedModel = modelRegistry.getModel(relation.model);
     keys.push(relation.type === "belongsTo" ? relation.foreignKey : resolveLocalKey(relation, model, relatedModel));
   }

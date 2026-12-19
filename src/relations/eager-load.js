@@ -259,6 +259,11 @@ async function loadTree(db, modelRegistry, model, records, tree, fieldTypeRegist
   if (records.length === 0) return records;
 
   for (const [relationName, node] of tree) {
+    const relation = model.relations?.[relationName];
+    if (relation?.polymorphic && relation.type === "belongsTo") {
+      await loadPolymorphicTarget(db, modelRegistry, model, records, relationName, relation, node, fieldTypeRegistry);
+      continue;
+    }
     const { relatedModel, related, hidden } = await loadOneRelation(
       db, modelRegistry, model, records, relationName, node, fieldTypeRegistry
     );
@@ -272,6 +277,40 @@ async function loadTree(db, modelRegistry, model, records, tree, fieldTypeRegist
     stripHidden(related, hidden);
   }
   return records;
+}
+
+/**
+ * A polymorphic belongsTo (since 0.4.0): each record's `typeField` names the model its
+ * `foreignKey` points into. The records are grouped by that model and each group is loaded as an
+ * ordinary belongsTo to it - one query per model present, however many records - with that
+ * model's own default scope / soft delete (a deleted target reads as null, as any belongsTo).
+ * A type naming no registered model is an error, not a silent null: the row points nowhere kiri knows.
+ */
+async function loadPolymorphicTarget(db, modelRegistry, model, records, relationName, relation, node, fieldTypeRegistry) {
+  const { typeField } = relation.polymorphic;
+  assertKeysLoaded(records, [relation.foreignKey, typeField], relationName, model);
+  const groups = new Map();
+  for (const record of records) {
+    record[relationName] = null;
+    const type = record[typeField];
+    if (type === null || type === undefined || record[relation.foreignKey] === null || record[relation.foreignKey] === undefined) continue;
+    if (!groups.has(type)) groups.set(type, []);
+    groups.get(type).push(record);
+  }
+  const known = new Set(modelRegistry.listModels());
+  for (const [type, group] of groups) {
+    if (!known.has(type)) {
+      throw new RelationError(
+        `Cannot load "${relationName}" on "${model.name}": ${typeField} = ${JSON.stringify(type)}, which is not a registered model`
+      );
+    }
+    // The same load as `belongsTo: { model: type }` - through a view of the model with that relation.
+    const asBelongsTo = { ...relation, model: type, polymorphic: undefined };
+    const view = { ...model, relations: { ...model.relations, [relationName]: asBelongsTo } };
+    const tree = normalizeWith(view, modelRegistry, { [relationName]: { ...node.scope } }, fieldTypeRegistry);
+    const { hidden, related } = await loadOneRelation(db, modelRegistry, view, group, relationName, tree.get(relationName), fieldTypeRegistry);
+    stripHidden(related, hidden);
+  }
 }
 
 /**

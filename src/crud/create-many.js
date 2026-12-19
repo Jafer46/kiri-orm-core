@@ -287,6 +287,14 @@ async function writeHasMany(ctx, model, relationName, rows) {
           );
         }
         data[relation.foreignKey] = parentKey;
+        // An owner's polymorphic hasMany (since 0.4.0): the child also records which model owns it.
+        if (relation.polymorphic) {
+          const { typeField } = relation.polymorphic;
+          if (has(data, typeField) && data[typeField] !== model.name) {
+            throw new RelationError(`${where}, entry [${op.index}]: "${typeField}" is ${JSON.stringify(data[typeField])}, but its owner is a "${model.name}". Omit it - it is set for you.`);
+          }
+          data[typeField] = model.name;
+        }
         creates.push(data);
         createLabels.push(joinLabel(row.label, `${relationName}[${op.index}]`));
       } else {
@@ -310,7 +318,8 @@ async function writeHasMany(ctx, model, relationName, rows) {
     const unique = [...new Set(ids)];
     let affected = 0;
     for (const chunk of chunkArray(unique, ID_CHUNK)) {
-      affected += await ctx.db(relatedModel.tableName).whereIn(idColumn, chunk).update({ [fkColumn]: parentKey });
+      const set = relation.polymorphic ? { [fkColumn]: parentKey, [relatedModel.columns[relation.polymorphic.typeField]]: model.name } : { [fkColumn]: parentKey };
+      affected += await ctx.db(relatedModel.tableName).whereIn(idColumn, chunk).update(set);
     }
     if (affected < unique.length) {
       throw new RelationError(

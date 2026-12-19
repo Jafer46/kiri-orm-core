@@ -21,16 +21,37 @@ const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
  */
 function findIncomingBelongsTo(modelRegistry, modelName) {
   const found = [];
+  const owner = modelRegistry.getModel(modelName);
   for (const name of modelRegistry.listModels()) {
     const childModel = modelRegistry.getModel(name);
     for (const relation of Object.values(childModel.relations ?? {})) {
       if (relation.type === "belongsTo" && relation.constraint === false && relation.model === modelName) {
         found.push({ childModel, relation });
+      } else if (relation.type === "belongsTo" && relation.polymorphic && ownsPolymorphic(owner, childModel, relation)) {
+        // A polymorphic belongsTo (since 0.4.0): its rows whose type names this model.
+        found.push({ childModel, relation, typeValue: modelName });
       }
     }
   }
   return found;
 }
+
+/**
+ * Whether deleting rows of `owner` concerns a polymorphic belongsTo: the owner declares the other
+ * side (a polymorphic hasMany / hasOne to the child, same type field and key), or the belongsTo
+ * lists it in `polymorphic.models`. Other models' deletes don't look - so a delete of a model
+ * that is no one's owner stays one statement.
+ */
+function ownsPolymorphic(owner, childModel, relation) {
+  if (relation.polymorphic.models?.includes(owner.name)) return true;
+  return Object.values(owner.relations ?? {}).some(
+    (r) => r.polymorphic && r.type !== "belongsTo" && r.model === childModel.name && r.polymorphic.typeField === relation.polymorphic.typeField && r.foreignKey === relation.foreignKey
+  );
+}
+
+/** A child query narrowed to one owner model's rows when the relation is polymorphic. */
+const ofType = (query, childModel, relation, typeValue) =>
+  typeValue === undefined ? query : query.where(childModel.columns[relation.polymorphic.typeField], typeValue);
 
 /**
  * Whether deleting a row of `modelName` needs anything beyond a plain `DELETE ... WHERE ...`
@@ -66,20 +87,21 @@ export function hasIncomingRelations(modelRegistry, modelName) {
 async function cascadeDelete(db, modelRegistry, model, ids) {
   if (ids.length === 0) return 0;
 
-  const incoming = findIncomingBelongsTo(modelRegistry, model.name).map(({ childModel, relation }) => ({
+  const incoming = findIncomingBelongsTo(modelRegistry, model.name).map(({ childModel, relation, typeValue }) => ({
     childModel,
     relation,
+    typeValue,
     action: resolveOnDelete(childModel, relation),
   }));
 
   // Every restrict check happens before any mutation - a refusal must
   // never leave setNull/cascade partially applied for an earlier relation.
-  for (const { childModel, relation, action } of incoming) {
+  for (const { childModel, relation, action, typeValue } of incoming) {
     if (action !== "restrict") continue;
     const column = childModel.columns[relation.foreignKey];
     let blocking;
     for (const chunk of chunkArray(ids, IN_LIST_CHUNK)) {
-      blocking = await db(childModel.tableName).whereIn(column, chunk).first(column);
+      blocking = await ofType(db(childModel.tableName).whereIn(column, chunk), childModel, relation, typeValue).first(column);
       if (blocking) break;
     }
     if (blocking) {
@@ -90,11 +112,13 @@ async function cascadeDelete(db, modelRegistry, model, ids) {
     }
   }
 
-  for (const { childModel, relation, action } of incoming) {
+  for (const { childModel, relation, action, typeValue } of incoming) {
     const column = childModel.columns[relation.foreignKey];
     if (action === "setNull") {
+      // A polymorphic row loses its type too: it points at nothing, not at some row of that model.
+      const cleared = typeValue === undefined ? { [column]: null } : { [column]: null, [childModel.columns[relation.polymorphic.typeField]]: null };
       for (const chunk of chunkArray(ids, IN_LIST_CHUNK)) {
-        await db(childModel.tableName).whereIn(column, chunk).update({ [column]: null });
+        await ofType(db(childModel.tableName).whereIn(column, chunk), childModel, relation, typeValue).update(cleared);
       }
     } else if (action === "cascade") {
       const childKey = primaryKeyOf(childModel);
@@ -107,7 +131,7 @@ async function cascadeDelete(db, modelRegistry, model, ids) {
       const childIdColumn = childModel.columns[childKey];
       const childIds = [];
       for (const chunk of chunkArray(ids, IN_LIST_CHUNK)) {
-        const rows = await db(childModel.tableName).whereIn(column, chunk).select(childIdColumn);
+        const rows = await ofType(db(childModel.tableName).whereIn(column, chunk), childModel, relation, typeValue).select(childIdColumn);
         for (const row of rows) childIds.push(row[childIdColumn]);
       }
       await cascadeDelete(db, modelRegistry, childModel, childIds);

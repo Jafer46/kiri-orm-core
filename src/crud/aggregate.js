@@ -224,6 +224,7 @@ function buildSubtotalQuery(db, { many, components }, fieldTypeRegistry, modelRe
   } else {
     sub = db.from(scopedSource(db, many.to, "t", fieldTypeRegistry, modelRegistry));
     keyColumn = `t.${many.to.columns[many.childField]}`;
+    if (many.ownerType) sub = sub.where(`t.${many.ownerType.column}`, many.ownerType.value);
   }
 
   let parent = "t";

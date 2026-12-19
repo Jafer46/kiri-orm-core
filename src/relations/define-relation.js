@@ -7,13 +7,16 @@ const ON_DELETE_ACTIONS = ["restrict", "cascade", "setNull"];
 /**
  * @typedef {Object} RelationDescriptor
  * @property {"hasOne"|"hasMany"|"belongsTo"|"belongsToMany"} type
- * @property {string} model - the related model's name
+ * @property {string} [model] - the related model's name (absent on a polymorphic belongsTo)
  * @property {string} foreignKey - see per-type notes below
  * @property {string} [through] - belongsToMany only: the pivot table name
  * @property {string} [otherKey] - belongsToMany only: the pivot column referencing the related model
  * @property {string} localKey - defaults to the referenced model's primary key (see resolveLocalKey()); see per-type notes below
  * @property {"restrict"|"cascade"|"setNull"} [onDelete] - belongsTo only; see define-relation.js's docstring
  * @property {boolean} [constraint] - belongsTo only; `false` = no database foreign key (default: true)
+ * @property {{typeField: string, models?: string[]}} [polymorphic] - since 0.4.0. On a belongsTo (which then has
+ *   no `model`): the field naming each row's owner model. On a hasMany / hasOne: the child's type field, so
+ *   only rows naming this model are related. `models` (belongsTo only): extra owners its onDelete applies to.
  */
 
 /**
@@ -85,7 +88,32 @@ export function defineRelation(options) {
       `Relation \`type\` must be one of: ${RELATION_TYPES.join(", ")} (got "${options.type}")`
     );
   }
-  if (typeof options.model !== "string" || !options.model) {
+  // Polymorphic (since 0.4.0), Odoo's res_model / res_id: a `typeField` on the child holds the
+  // name of the model its `foreignKey` points into.
+  //   child:  record: { type: "belongsTo", polymorphic: { typeField: "resModel" }, foreignKey: "resId" }  (no `model`)
+  //   owner:  attachments: { type: "hasMany", model: "attachment", foreignKey: "resId", polymorphic: { typeField: "resModel" } }
+  const polymorphic = options.polymorphic;
+  if (polymorphic !== undefined) {
+    if (!polymorphic || typeof polymorphic !== "object" || typeof polymorphic.typeField !== "string" || !polymorphic.typeField) {
+      throw new InvalidRelationDefinitionError("`polymorphic` must be { typeField: \"<field holding the model name>\" }");
+    }
+    if (polymorphic.models !== undefined && (!Array.isArray(polymorphic.models) || polymorphic.models.some((m) => typeof m !== "string" || !m))) {
+      throw new InvalidRelationDefinitionError("`polymorphic.models` must be a list of model names");
+    }
+    if (options.type === "belongsToMany") {
+      throw new InvalidRelationDefinitionError("a belongsToMany can't be polymorphic: model the link with its own model and two belongsTo");
+    }
+    if (options.type === "belongsTo" && options.model !== undefined) {
+      throw new InvalidRelationDefinitionError(
+        `a polymorphic belongsTo has no \`model\`: which model each row points into is in its "${polymorphic.typeField}" field`
+      );
+    }
+    if (options.type === "belongsTo" && options.constraint === true) {
+      throw new InvalidRelationDefinitionError("a polymorphic belongsTo can't have a database constraint: its rows point into different tables");
+    }
+  }
+  const polymorphicBelongsTo = polymorphic !== undefined && options.type === "belongsTo";
+  if (!polymorphicBelongsTo && (typeof options.model !== "string" || !options.model)) {
     throw new InvalidRelationDefinitionError(`Relation of type "${options.type}" requires a \`model\` name`);
   }
 
@@ -140,7 +168,13 @@ export function defineRelation(options) {
     // refers to", which is only known once the models are (see relations/keys.js).
     localKeyIsDefault: options.localKey === undefined,
     onDelete: options.onDelete,
-    constraint: options.constraint,
+    // A polymorphic belongsTo has no FOREIGN KEY to create: kiri applies its onDelete itself.
+    constraint: polymorphicBelongsTo ? false : options.constraint,
+    // `models`: owners a polymorphic belongsTo's onDelete applies to, besides those that declare the
+    // owner side (see relations/cascade-delete.js).
+    ...(polymorphic !== undefined
+      ? { polymorphic: Object.freeze({ typeField: polymorphic.typeField, ...(polymorphic.models ? { models: Object.freeze([...polymorphic.models]) } : {}) }) }
+      : {}),
   });
 }
 

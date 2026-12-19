@@ -80,6 +80,12 @@ export function resolvePath(model, modelRegistry, path, { fail, context, allowMa
       }
       fail(`${context}: following the relation "${segment}" needs a model registry (construct the Repository with one, or use client / createModel)`);
     }
+    if (relation.polymorphic && relation.type === "belongsTo") {
+      fail(
+        `${context}: "${segment}" is polymorphic - each ${current.name} points into the model its "${relation.polymorphic.typeField}" ` +
+          `names - so it can't be followed here. Group by "${relation.polymorphic.typeField}" instead, or aggregate from the owner's side.`
+      );
+    }
     const related = modelRegistry.getModel(relation.model); // throws UnknownModelError if the target isn't defined
     const toMany = relation.type !== "belongsTo";
 
@@ -101,6 +107,8 @@ export function resolvePath(model, modelRegistry, path, { fail, context, allowMa
         );
       }
       many = toManyPath(relation, segment, current, related, context, fail);
+      // An owner's polymorphic hasMany (since 0.4.0): only the rows whose type names the owner.
+      if (relation.polymorphic) many.ownerType = { column: related.columns[relation.polymorphic.typeField], value: current.name };
     } else {
       const hop = toOneHop(relation, segment, current, related, context, fail);
       (many ? many.insideHops : hops).push(hop);
